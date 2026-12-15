@@ -81,6 +81,18 @@ text = "Understood, the hook blocked the edit."
 
 Each turn also supports optional `[turns.chaos]` modifiers: `ttft_ms`, `chunk_delay_ms`, `fail_once_status` (`429`/`529`), `retry_after_secs`, and `drop_after_chunks`.
 
+## Verifying against a real harness
+
+Standard `cargo test --workspace` runs completely offline with zero external dependencies. If you have `claude` installed locally, you can also run the opt-in real-harness E2E tests (isolated in `/dev/shm` with a dummy API key, ~0.1s total):
+
+```bash
+cargo test -p mockdog --test claude_code_e2e -- --ignored --nocapture
+```
+
+It runs two real `claude -p` sessions against `mockdog`:
+1. `PreToolUse` blocks an `Edit` (`exit 2`), leaves the file untouched, and feeds the rejection back into Turn 2.
+2. `Read` → `Edit` modifies the file on disk and fires a real `PostToolUse` hook.
+
 ## Workspace layout
 
 ```text
