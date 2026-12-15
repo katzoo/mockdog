@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+*.tape.jsonl
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,34 @@
+[package]
+name = "mockdog"
+description = "Deterministic, protocol-agnostic Mock LLM HTTP/SSE server for AI coding agent harnesses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+keywords = ["llm", "mock", "ai-agents", "sse", "testing"]
+categories = ["development-tools::testing", "command-line-utilities"]
+
+[[bin]]
+name = "mockdog"
+path = "src/main.rs"
+
+[dependencies]
+bytes = "1.11"
+clap = { version = "4.6", features = ["derive"] }
+futures-util = "0.3"
+http = "1.4"
+http-body-util = "0.1"
+hyper = { version = "1.8", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1"] }
+mockdog-core = { path = "../core" }
+serde_json = "1.0"
+tokio = { version = "1.50", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[lints]
+workspace = true

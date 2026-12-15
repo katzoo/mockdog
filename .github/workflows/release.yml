@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: mockdog
+            npm_dir: linux-x64-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: mockdog
+            npm_dir: linux-arm64-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+            bin: mockdog
+            npm_dir: darwin-arm64
+          - os: macos-13
+            target: x86_64-apple-darwin
+            bin: mockdog
+            npm_dir: darwin-x64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: mockdog.exe
+            npm_dir: win32-x64-msvc
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build release binary
+        run: cargo build --release --package mockdog --target ${{ matrix.target }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+      - name: Prepare npm platform package
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/prepare-npm-platform-pkg.mjs \
+            "${{ matrix.target }}" \
+            "${VERSION}" \
+            "target/${{ matrix.target }}/release/${{ matrix.bin }}" \
+            "dist-npm/${{ matrix.npm_dir }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ matrix.npm_dir }}
+          path: dist-npm/${{ matrix.npm_dir }}
+
+      - name: Archive binary for GitHub Release
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist-release/mockdog-${{ matrix.target }}${EXT}"
+        env:
+          EXT: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist-release/*
+
+  publish:
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: npm-*
+          path: dist-npm
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Publish @mockdog/* platform packages via OIDC
+        run: |
+          npm install -g npm@latest
+          for dir in dist-npm/npm-*; do
+            npm publish "$dir" --provenance --access public
+          done
+
+      - name: Publish root mockdog package via OIDC
+        run: |
+          cp README.md LICENSE npm/mockdog/
+          npm publish npm/mockdog --provenance --access public
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist-release/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes

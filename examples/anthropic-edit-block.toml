@@ -1,0 +1,30 @@
+spec_version = 1
+name = "anthropic-edit-blocked-by-hook"
+
+[side_requests]
+reply_when_no_tools = "ok"
+
+[[turns]]
+id = "trigger-bad-edit"
+
+[turns.reply]
+text = ""
+
+[[turns.reply.tool_calls]]
+id = "toolu_edit_1"
+name = "Edit"
+
+[turns.reply.tool_calls.input]
+file_path = "src/app.ts"
+old_string = "export const a = 1;"
+new_string = "export const a: any = 1;"
+
+[[turns]]
+id = "ack-hook-rejection"
+
+[turns.expect]
+last_tool_result_contains = "no-any"
+last_tool_result_is_error = true
+
+[turns.reply]
+text = "Understood, the hook blocked the edit."

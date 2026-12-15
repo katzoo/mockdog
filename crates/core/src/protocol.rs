@@ -1,0 +1,808 @@
+use crate::scenario::{ChaosConfig, TurnReply};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    AnthropicMessages,
+    OpenAiResponses,
+    OpenAiChat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NormalizedToolResult {
+    pub tool_use_id: Option<String>,
+    pub is_error: bool,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NormalizedRequest {
+    pub protocol: Protocol,
+    pub model: String,
+    pub stream: bool,
+    pub has_tools: bool,
+    pub tool_names: Vec<String>,
+    pub last_user_text: Option<String>,
+    pub last_tool_result: Option<NormalizedToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+impl SseFrame {
+    pub fn encode(&self) -> String {
+        match &self.event {
+            Some(ev) => format!("event: {ev}\ndata: {}\n\n", self.data),
+            None => format!("data: {}\n\n", self.data),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WireResponse {
+    Json {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Value,
+    },
+    Sse {
+        status: u16,
+        frames: Vec<SseFrame>,
+        chaos: ChaosConfig,
+    },
+}
+
+pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest {
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("mockdog-model")
+        .to_string();
+    let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+
+    let tool_names: Vec<String> = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    t.get("name")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            t.get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(ToString::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let has_tools = !tool_names.is_empty();
+
+    let (last_user_text, last_tool_result) = match protocol {
+        Protocol::AnthropicMessages => extract_anthropic_last_signals(body),
+        Protocol::OpenAiResponses => extract_openai_responses_signals(body),
+        Protocol::OpenAiChat => extract_openai_chat_signals(body),
+    };
+
+    NormalizedRequest {
+        protocol,
+        model,
+        stream,
+        has_tools,
+        tool_names,
+        last_user_text,
+        last_tool_result,
+    }
+}
+
+fn extract_anthropic_last_signals(body: &Value) -> (Option<String>, Option<NormalizedToolResult>) {
+    let mut last_user_text = None;
+    let mut last_tool_result = None;
+
+    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            if msg.get("role").and_then(Value::as_str) != Some("user") {
+                continue;
+            }
+            match msg.get("content") {
+                Some(Value::String(s)) => {
+                    last_user_text = Some(s.clone());
+                }
+                Some(Value::Array(blocks)) => {
+                    let mut text_parts = Vec::new();
+                    for block in blocks {
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                    text_parts.push(t.to_string());
+                                }
+                            }
+                            Some("tool_result") => {
+                                let tool_use_id = block
+                                    .get("tool_use_id")
+                                    .and_then(Value::as_str)
+                                    .map(ToString::to_string);
+                                let is_error = block
+                                    .get("is_error")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                let content = flatten_content_value(block.get("content"));
+                                last_tool_result = Some(NormalizedToolResult {
+                                    tool_use_id,
+                                    is_error,
+                                    content,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !text_parts.is_empty() {
+                        last_user_text = Some(text_parts.join("\n"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    (last_user_text, last_tool_result)
+}
+
+fn extract_openai_responses_signals(
+    body: &Value,
+) -> (Option<String>, Option<NormalizedToolResult>) {
+    let mut last_user_text = None;
+    let mut last_tool_result = None;
+
+    match body.get("input") {
+        Some(Value::String(s)) => {
+            last_user_text = Some(s.clone());
+        }
+        Some(Value::Array(items)) => {
+            for item in items {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("function_call_output") => {
+                        let tool_use_id = item
+                            .get("call_id")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        let content = flatten_content_value(item.get("output"));
+                        let is_error = item
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        last_tool_result = Some(NormalizedToolResult {
+                            tool_use_id,
+                            is_error,
+                            content,
+                        });
+                    }
+                    _ => {
+                        if item.get("role").and_then(Value::as_str) == Some("user") {
+                            let text = flatten_content_value(item.get("content"));
+                            if !text.is_empty() {
+                                last_user_text = Some(text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    (last_user_text, last_tool_result)
+}
+
+fn extract_openai_chat_signals(body: &Value) -> (Option<String>, Option<NormalizedToolResult>) {
+    let mut last_user_text = None;
+    let mut last_tool_result = None;
+
+    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            match msg.get("role").and_then(Value::as_str) {
+                Some("user") => {
+                    let text = flatten_content_value(msg.get("content"));
+                    if !text.is_empty() {
+                        last_user_text = Some(text);
+                    }
+                }
+                Some("tool") => {
+                    let tool_use_id = msg
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    let content = flatten_content_value(msg.get("content"));
+                    last_tool_result = Some(NormalizedToolResult {
+                        tool_use_id,
+                        is_error: false,
+                        content,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    (last_user_text, last_tool_result)
+}
+
+fn flatten_content_value(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| part.as_str().map(ToString::to_string))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn encode_reply(
+    req: &NormalizedRequest,
+    reply: &TurnReply,
+    turn_seq: usize,
+    chaos: ChaosConfig,
+) -> WireResponse {
+    match req.protocol {
+        Protocol::AnthropicMessages => encode_anthropic(req, reply, turn_seq, chaos),
+        Protocol::OpenAiResponses => encode_openai_responses(req, reply, turn_seq, chaos),
+        Protocol::OpenAiChat => encode_openai_chat(req, reply, turn_seq, chaos),
+    }
+}
+
+pub fn encode_error(
+    protocol: Protocol,
+    status: u16,
+    retry_after_secs: Option<u64>,
+) -> WireResponse {
+    let mut headers = Vec::new();
+    if let Some(secs) = retry_after_secs {
+        headers.push(("retry-after".to_string(), secs.to_string()));
+    }
+
+    let body = match protocol {
+        Protocol::AnthropicMessages => {
+            let err_type = match status {
+                429 => "rate_limit_error",
+                529 => "overloaded_error",
+                _ => "api_error",
+            };
+            json!({
+                "type": "error",
+                "error": {
+                    "type": err_type,
+                    "message": format!("mockdog injected HTTP {status}")
+                }
+            })
+        }
+        Protocol::OpenAiResponses | Protocol::OpenAiChat => json!({
+            "error": {
+                "message": format!("mockdog injected HTTP {status}"),
+                "type": if status == 429 { "rate_limit_error" } else { "server_error" },
+                "code": status.to_string()
+            }
+        }),
+    };
+
+    WireResponse::Json {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn encode_anthropic(
+    req: &NormalizedRequest,
+    reply: &TurnReply,
+    turn_seq: usize,
+    chaos: ChaosConfig,
+) -> WireResponse {
+    let msg_id = format!("msg_mockdog_{turn_seq}");
+    let stop_reason = if reply.tool_calls.is_empty() {
+        "end_turn"
+    } else {
+        "tool_use"
+    };
+
+    if !req.stream {
+        let mut content = Vec::new();
+        if !reply.text.is_empty() {
+            content.push(json!({ "type": "text", "text": reply.text }));
+        }
+        for call in &reply.tool_calls {
+            content.push(json!({
+                "type": "tool_use",
+                "id": call.id,
+                "name": call.name,
+                "input": call.input
+            }));
+        }
+        return WireResponse::Json {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "model": req.model,
+                "content": content,
+                "stop_reason": stop_reason,
+                "stop_sequence": Value::Null,
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 32,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }),
+        };
+    }
+
+    let mut frames = Vec::new();
+    frames.push(SseFrame {
+        event: Some("message_start".into()),
+        data: json!({
+            "type": "message_start",
+            "message": {
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": req.model,
+                "stop_reason": Value::Null,
+                "stop_sequence": Value::Null,
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        })
+        .to_string(),
+    });
+
+    let mut block_index = 0usize;
+    if !reply.text.is_empty() {
+        frames.push(SseFrame {
+            event: Some("content_block_start".into()),
+            data: json!({
+                "type": "content_block_start",
+                "index": block_index,
+                "content_block": { "type": "text", "text": "" }
+            })
+            .to_string(),
+        });
+        for chunk in split_utf8_chunks(&reply.text, 24) {
+            frames.push(SseFrame {
+                event: Some("content_block_delta".into()),
+                data: json!({
+                    "type": "content_block_delta",
+                    "index": block_index,
+                    "delta": { "type": "text_delta", "text": chunk }
+                })
+                .to_string(),
+            });
+        }
+        frames.push(SseFrame {
+            event: Some("content_block_stop".into()),
+            data: json!({ "type": "content_block_stop", "index": block_index }).to_string(),
+        });
+        block_index += 1;
+    }
+
+    for call in &reply.tool_calls {
+        frames.push(SseFrame {
+            event: Some("content_block_start".into()),
+            data: json!({
+                "type": "content_block_start",
+                "index": block_index,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.name,
+                    "input": {}
+                }
+            })
+            .to_string(),
+        });
+
+        let input_json = call.input.to_string();
+        for chunk in split_utf8_chunks(&input_json, 32) {
+            frames.push(SseFrame {
+                event: Some("content_block_delta".into()),
+                data: json!({
+                    "type": "content_block_delta",
+                    "index": block_index,
+                    "delta": { "type": "input_json_delta", "partial_json": chunk }
+                })
+                .to_string(),
+            });
+        }
+
+        frames.push(SseFrame {
+            event: Some("content_block_stop".into()),
+            data: json!({ "type": "content_block_stop", "index": block_index }).to_string(),
+        });
+        block_index += 1;
+    }
+
+    frames.push(SseFrame {
+        event: Some("message_delta".into()),
+        data: json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null },
+            "usage": { "output_tokens": 32 }
+        })
+        .to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("message_stop".into()),
+        data: json!({ "type": "message_stop" }).to_string(),
+    });
+
+    WireResponse::Sse {
+        status: 200,
+        frames,
+        chaos,
+    }
+}
+
+fn encode_openai_responses(
+    req: &NormalizedRequest,
+    reply: &TurnReply,
+    turn_seq: usize,
+    chaos: ChaosConfig,
+) -> WireResponse {
+    let resp_id = format!("resp_mockdog_{turn_seq}");
+    let mut output_items = Vec::new();
+
+    if !reply.text.is_empty() {
+        output_items.push(json!({
+            "id": format!("msg_mockdog_{turn_seq}"),
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": reply.text, "annotations": [] }]
+        }));
+    }
+    for (idx, call) in reply.tool_calls.iter().enumerate() {
+        output_items.push(json!({
+            "id": format!("fc_mockdog_{turn_seq}_{idx}"),
+            "type": "function_call",
+            "status": "completed",
+            "call_id": call.id,
+            "name": call.name,
+            "arguments": call.input.to_string()
+        }));
+    }
+
+    let completed_response = json!({
+        "id": resp_id,
+        "object": "response",
+        "status": "completed",
+        "model": req.model,
+        "output": output_items,
+        "usage": { "input_tokens": 120, "output_tokens": 32, "total_tokens": 152 }
+    });
+
+    if !req.stream {
+        return WireResponse::Json {
+            status: 200,
+            headers: Vec::new(),
+            body: completed_response,
+        };
+    }
+
+    let mut frames = Vec::new();
+    frames.push(SseFrame {
+        event: Some("response.created".into()),
+        data: json!({
+            "type": "response.created",
+            "response": {
+                "id": resp_id,
+                "object": "response",
+                "status": "in_progress",
+                "model": req.model,
+                "output": []
+            }
+        })
+        .to_string(),
+    });
+
+    let mut out_idx = 0usize;
+    if !reply.text.is_empty() {
+        let item_id = format!("msg_mockdog_{turn_seq}");
+        frames.push(SseFrame {
+            event: Some("response.output_item.added".into()),
+            data: json!({
+                "type": "response.output_item.added",
+                "output_index": out_idx,
+                "item": {
+                    "id": item_id,
+                    "type": "message",
+                    "status": "in_progress",
+                    "role": "assistant",
+                    "content": []
+                }
+            })
+            .to_string(),
+        });
+        for chunk in split_utf8_chunks(&reply.text, 24) {
+            frames.push(SseFrame {
+                event: Some("response.output_text.delta".into()),
+                data: json!({
+                    "type": "response.output_text.delta",
+                    "item_id": item_id,
+                    "output_index": out_idx,
+                    "content_index": 0,
+                    "delta": chunk
+                })
+                .to_string(),
+            });
+        }
+        frames.push(SseFrame {
+            event: Some("response.output_item.done".into()),
+            data: json!({
+                "type": "response.output_item.done",
+                "output_index": out_idx,
+                "item": {
+                    "id": item_id,
+                    "type": "message",
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": reply.text, "annotations": [] }]
+                }
+            })
+            .to_string(),
+        });
+        out_idx += 1;
+    }
+
+    for (idx, call) in reply.tool_calls.iter().enumerate() {
+        let item_id = format!("fc_mockdog_{turn_seq}_{idx}");
+        let args = call.input.to_string();
+        frames.push(SseFrame {
+            event: Some("response.output_item.added".into()),
+            data: json!({
+                "type": "response.output_item.added",
+                "output_index": out_idx,
+                "item": {
+                    "id": item_id,
+                    "type": "function_call",
+                    "status": "in_progress",
+                    "call_id": call.id,
+                    "name": call.name,
+                    "arguments": ""
+                }
+            })
+            .to_string(),
+        });
+        for chunk in split_utf8_chunks(&args, 32) {
+            frames.push(SseFrame {
+                event: Some("response.function_call_arguments.delta".into()),
+                data: json!({
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": item_id,
+                    "output_index": out_idx,
+                    "delta": chunk
+                })
+                .to_string(),
+            });
+        }
+        frames.push(SseFrame {
+            event: Some("response.function_call_arguments.done".into()),
+            data: json!({
+                "type": "response.function_call_arguments.done",
+                "item_id": item_id,
+                "output_index": out_idx,
+                "arguments": args
+            })
+            .to_string(),
+        });
+        frames.push(SseFrame {
+            event: Some("response.output_item.done".into()),
+            data: json!({
+                "type": "response.output_item.done",
+                "output_index": out_idx,
+                "item": {
+                    "id": item_id,
+                    "type": "function_call",
+                    "status": "completed",
+                    "call_id": call.id,
+                    "name": call.name,
+                    "arguments": args
+                }
+            })
+            .to_string(),
+        });
+        out_idx += 1;
+    }
+
+    frames.push(SseFrame {
+        event: Some("response.completed".into()),
+        data: json!({
+            "type": "response.completed",
+            "response": completed_response
+        })
+        .to_string(),
+    });
+
+    WireResponse::Sse {
+        status: 200,
+        frames,
+        chaos,
+    }
+}
+
+fn encode_openai_chat(
+    req: &NormalizedRequest,
+    reply: &TurnReply,
+    turn_seq: usize,
+    chaos: ChaosConfig,
+) -> WireResponse {
+    let id = format!("chatcmpl_mockdog_{turn_seq}");
+    let finish_reason = if reply.tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+
+    if !req.stream {
+        let mut msg = json!({
+            "role": "assistant",
+            "content": if reply.text.is_empty() { Value::Null } else { Value::String(reply.text.clone()) }
+        });
+        if !reply.tool_calls.is_empty() {
+            let calls: Vec<Value> = reply
+                .tool_calls
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "type": "function",
+                        "function": { "name": c.name, "arguments": c.input.to_string() }
+                    })
+                })
+                .collect();
+            msg["tool_calls"] = Value::Array(calls);
+        }
+        return WireResponse::Json {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                "id": id,
+                "object": "chat.completion",
+                "model": req.model,
+                "choices": [{ "index": 0, "message": msg, "finish_reason": finish_reason }],
+                "usage": { "prompt_tokens": 120, "completion_tokens": 32, "total_tokens": 152 }
+            }),
+        };
+    }
+
+    let mut frames = Vec::new();
+    if !reply.text.is_empty() {
+        for chunk in split_utf8_chunks(&reply.text, 24) {
+            frames.push(SseFrame {
+                event: None,
+                data: json!({
+                    "id": id,
+                    "object": "chat.completion.chunk",
+                    "model": req.model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "role": "assistant", "content": chunk },
+                        "finish_reason": Value::Null
+                    }]
+                })
+                .to_string(),
+            });
+        }
+    }
+
+    for (idx, call) in reply.tool_calls.iter().enumerate() {
+        frames.push(SseFrame {
+            event: None,
+            data: json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "model": req.model,
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": idx,
+                            "id": call.id,
+                            "type": "function",
+                            "function": { "name": call.name, "arguments": "" }
+                        }]
+                    },
+                    "finish_reason": Value::Null
+                }]
+            })
+            .to_string(),
+        });
+
+        let args = call.input.to_string();
+        for chunk in split_utf8_chunks(&args, 32) {
+            frames.push(SseFrame {
+                event: None,
+                data: json!({
+                    "id": id,
+                    "object": "chat.completion.chunk",
+                    "model": req.model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": idx,
+                                "function": { "arguments": chunk }
+                            }]
+                        },
+                        "finish_reason": Value::Null
+                    }]
+                })
+                .to_string(),
+            });
+        }
+    }
+
+    frames.push(SseFrame {
+        event: None,
+        data: json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "model": req.model,
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }]
+        })
+        .to_string(),
+    });
+    frames.push(SseFrame {
+        event: None,
+        data: "[DONE]".to_string(),
+    });
+
+    WireResponse::Sse {
+        status: 200,
+        frames,
+        chaos,
+    }
+}
+
+fn split_utf8_chunks(s: &str, max_chars: usize) -> Vec<String> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
+    for ch in s.chars() {
+        current.push(ch);
+        count += 1;
+        if count >= max_chars {
+            chunks.push(std::mem::take(&mut current));
+            count = 0;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}

@@ -1,0 +1,46 @@
+{
+  "name": "mockdog",
+  "version": "0.0.1",
+  "description": "Deterministic, protocol-agnostic Mock LLM HTTP/SSE server for AI coding agent harnesses",
+  "license": "MIT",
+  "author": "katzoo",
+  "homepage": "https://github.com/katzoo/mockdog#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/katzoo/mockdog.git",
+    "directory": "npm/mockdog"
+  },
+  "bugs": {
+    "url": "https://github.com/katzoo/mockdog/issues"
+  },
+  "keywords": [
+    "llm",
+    "mock",
+    "mock-llm",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "sse",
+    "mcp",
+    "testing",
+    "cli"
+  ],
+  "bin": {
+    "mockdog": "./bin/mockdog.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@mockdog/linux-x64-gnu": "0.0.1",
+    "@mockdog/linux-arm64-gnu": "0.0.1",
+    "@mockdog/darwin-arm64": "0.0.1",
+    "@mockdog/darwin-x64": "0.0.1",
+    "@mockdog/win32-x64-msvc": "0.0.1"
+  }
+}

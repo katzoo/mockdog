@@ -1,0 +1,33 @@
+{
+  "spec_version": 1,
+  "name": "openai-responses-patch-flow",
+  "side_requests": {
+    "reply_when_no_tools": "ok"
+  },
+  "turns": [
+    {
+      "id": "emit-patch",
+      "reply": {
+        "tool_calls": [
+          {
+            "id": "call_patch_1",
+            "name": "apply_patch",
+            "input": {
+              "path": "src/app.ts",
+              "patch": "@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "finish",
+      "expect": {
+        "last_tool_result_contains": "ok"
+      },
+      "reply": {
+        "text": "Patch applied."
+      }
+    }
+  ]
+}

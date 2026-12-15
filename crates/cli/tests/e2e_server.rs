@@ -1,0 +1,207 @@
+use mockdog::server::start_server;
+use mockdog_core::{RedactionConfig, ScenarioFormat, TranscriptSummary, parse_scenario};
+use serde_json::json;
+
+#[tokio::test]
+async fn anthropic_sse_tool_use_and_redacted_transcript() {
+    let raw = include_str!("../../../examples/anthropic-edit-block.toml");
+    let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
+    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+        .await
+        .expect("start server");
+
+    let client = reqwest::Client::new();
+    let base = handle.base_url();
+
+    // 1. Helper endpoint count_tokens works out of the box
+    let count_resp: serde_json::Value = client
+        .post(format!("{base}/v1/messages/count_tokens"))
+        .json(&json!({ "model": "claude-sonnet-4-6", "messages": [] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(count_resp["input_tokens"], 128);
+
+    // 2. Background side-request without tools does NOT consume Turn 1
+    let side_resp: serde_json::Value = client
+        .post(format!("{base}/v1/messages"))
+        .header("x-api-key", "sk-ant-real-secret")
+        .json(&json!({
+            "model": "claude-haiku-4-5",
+            "stream": false,
+            "system": "TOP SECRET VENDOR PROMPT",
+            "messages": [{ "role": "user", "content": "title this session" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(side_resp["content"][0]["text"], "ok");
+
+    // 3. Main Turn 1 streaming SSE emits Edit tool_use
+    let turn1_sse = client
+        .post(format!("{base}/v1/messages"))
+        .header("x-api-key", "sk-ant-mock")
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "stream": true,
+            "system": "TOP SECRET VENDOR PROMPT",
+            "tools": [{ "name": "Edit", "description": "Internal vendor tool desc" }],
+            "messages": [{ "role": "user", "content": "edit src/app.ts" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(turn1_sse.contains("event: message_start"));
+    assert!(turn1_sse.contains("\"type\":\"tool_use\""));
+    assert!(turn1_sse.contains("\"name\":\"Edit\""));
+    assert!(turn1_sse.contains("\"stop_reason\":\"tool_use\""));
+
+    // 3b. Before Turn 2 completes, /__mockdog/verify returns 422
+    let verify_mid = client
+        .get(format!("{base}/__mockdog/verify"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_mid.status().as_u16(), 422);
+
+    // 4. Main Turn 2 returns hook rejection as tool_result -> end_turn
+    let turn2_sse = client
+        .post(format!("{base}/v1/messages"))
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "stream": true,
+            "tools": [{ "name": "Edit" }],
+            "messages": [
+                { "role": "user", "content": "edit src/app.ts" },
+                { "role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_edit_1",
+                    "is_error": true,
+                    "content": "Blocked by hookdog gate no-any"
+                }]}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let streamed_text: String = turn2_sse
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|json_str| serde_json::from_str::<serde_json::Value>(json_str).ok())
+        .filter(|v| v["type"] == "content_block_delta" && v["delta"]["type"] == "text_delta")
+        .filter_map(|v| v["delta"]["text"].as_str().map(ToString::to_string))
+        .collect();
+    assert_eq!(streamed_text, "Understood, the hook blocked the edit.");
+    assert!(turn2_sse.contains("\"stop_reason\":\"end_turn\""));
+
+    // 5. Inspect redacted transcript endpoint
+    let transcript: TranscriptSummary = client
+        .get(format!("{base}/__mockdog/transcript"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(transcript.main_turns_consumed, 2);
+    assert_eq!(transcript.side_requests_handled, 1);
+    assert!(transcript.all_expectations_passed);
+    // Verify default-on ToS/PII redaction
+    assert_eq!(
+        transcript.records[0]
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        transcript.records[1].redacted_body["system"],
+        "[REDACTED_SYSTEM_PROMPT]"
+    );
+    assert_eq!(
+        transcript.records[1].redacted_body["tools"][0]["description"],
+        "[REDACTED_TOOL_DESCRIPTION]"
+    );
+
+    // 6. After all turns & expectations pass, /__mockdog/verify returns 200 OK
+    let verify_ok = client
+        .get(format!("{base}/__mockdog/verify"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_ok.status().as_u16(), 200);
+    let verify_body: serde_json::Value = verify_ok.json().await.unwrap();
+    assert_eq!(verify_body["ok"], true);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn openai_responses_sse_function_call_flow() {
+    let raw = include_str!("../../../examples/openai-patch-flow.json");
+    let scenario = parse_scenario(raw, ScenarioFormat::Json).expect("valid json scenario");
+    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+        .await
+        .expect("start server");
+
+    let client = reqwest::Client::new();
+    let base = handle.base_url();
+
+    let turn1_sse = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({
+            "model": "gpt-5",
+            "stream": true,
+            "tools": [{ "type": "function", "name": "apply_patch" }],
+            "input": [{ "role": "user", "content": "patch src/app.ts" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(turn1_sse.contains("event: response.created"));
+    assert!(turn1_sse.contains("\"type\":\"function_call\""));
+    assert!(turn1_sse.contains("\"name\":\"apply_patch\""));
+    assert!(turn1_sse.contains("event: response.completed"));
+
+    let turn2_json: serde_json::Value = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({
+            "model": "gpt-5",
+            "stream": false,
+            "tools": [{ "type": "function", "name": "apply_patch" }],
+            "input": [{
+                "type": "function_call_output",
+                "call_id": "call_patch_1",
+                "output": "ok: patched"
+            }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        turn2_json["output"][0]["content"][0]["text"],
+        "Patch applied."
+    );
+    assert!(handle.summary().all_expectations_passed);
+
+    handle.shutdown().await;
+}
