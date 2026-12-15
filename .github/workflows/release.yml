@@ -126,7 +126,7 @@ jobs:
             if [ -f "$dir/mockdog" ]; then
               chmod +x "$dir/mockdog"
             fi
-            npm publish "$dir" --provenance --access public
+            (cd "$dir" && npm publish --provenance --access public)
           done
 
           node -e '
@@ -142,7 +142,7 @@ jobs:
 
           cp README.md LICENSE npm/mockdog/
           chmod +x npm/mockdog/bin/mockdog.js
-          npm publish npm/mockdog --provenance --access public
+          (cd npm/mockdog && npm publish --provenance --access public)
 
       - name: Create GitHub Release
         env:
