@@ -1,0 +1,49 @@
+# Working in mockdog
+
+`mockdog` is a scripted mock LLM server (HTTP/SSE). Coding CLIs (Claude Code, Codex CLI) talk to it instead of a real model, so their hooks, MCP servers and skills can be tested deterministically. User docs are in `README.md`. `CLAUDE.md` only imports this file, so edit this file.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs, redaction. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
+| `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
+| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, shared setup in `common/mod.rs`) |
+| `examples/` | sample scenarios, synthetic only |
+| `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |
+
+## Commands
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                                       # offline, what CI runs
+cargo test -p mockdog --test claude_code_e2e -- --ignored    # needs `claude` installed
+cargo test -p mockdog --test codex_e2e -- --ignored          # needs `codex` installed
+cargo build -p mockdog-core --target wasm32-unknown-unknown  # core must stay I/O-free
+```
+
+Run the real CLI tests after any change to the engine, the codecs or expectations. They take about a second.
+
+## Facts that are easy to get wrong
+
+- Hook output reaches the model in a different role per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message. Stop hook feedback is a new user message in both. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
+- `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
+- Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
+- A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
+- `NormalizedRequest::new_input_text` is never serialized. It can contain vendor prompts.
+
+## Rules
+
+1. Point CLIs at `mockdog` only through their documented base URL settings. Never emulate a vendor's private backend.
+2. Run CLI binaries as installed. Never patch them or bundle them into a package.
+3. Use dummy API keys in tests and docs. Never use or store OAuth or subscription tokens. The planned `--record` proxy accepts API keys only.
+4. Never commit or print the system prompt or built-in tool descriptions of a closed-source CLI: not in fixtures, snapshots, test output, docs or issues. Keep redaction on by default and test scenarios synthetic. Transcripts and failure messages show request text only after redaction. Expectations run on the raw request.
+5. Turn off CLI telemetry in tests (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
+6. No private project names, personal data or local paths outside the repo in code, tests, docs or commit messages.
+
+## Style
+
+- Conventional commits (`feat(core): ...`, `test(e2e): ...`, `docs: ...`), with the reason in the body.
+- Every fix gets a test that fails without it.
+- Docs and comments in plain English (B1/B2), short sentences, active voice.
