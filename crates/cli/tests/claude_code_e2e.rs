@@ -98,16 +98,8 @@ text = "Understood, the PreToolUse hook blocked the edit."
         "PreToolUse hook should have prevented Edit from modifying src/app.ts"
     );
 
-    // Default redaction must strip Claude Code's system prompt from the transcript.
-    let main_rec = run
-        .summary
-        .records
-        .iter()
-        .find(|r| !r.is_side_request)
-        .expect("at least one main turn");
-    if main_rec.redacted_body.get("system").is_some() {
-        assert_eq!(main_rec.redacted_body["system"], "[REDACTED_SYSTEM_PROMPT]");
-    }
+    // The transcript keeps no request text: not the prompt, not the hook's block reason.
+    run.assert_transcript_omits(&["edit src/app.ts", "Blocked by mockdog-e2e gate"]);
 }
 
 /// Allow path: real `claude` executes `Edit`, modifies the file on disk, triggers
@@ -272,6 +264,10 @@ text = "Ran the formatter."
 
     let run = run_claude(&sandbox, scenario, "finish the task").await;
     run.assert_scenario_passed();
+
+    // Claude Code wraps the Stop feedback (and its own instructions) in <system-reminder>
+    // spans. None of that text reaches the transcript.
+    run.assert_transcript_omits(&["system-reminder", "STOP-GATE", "finish the task"]);
 }
 
 /// A Stop hook that passes must not add a turn: any extra request would show up as

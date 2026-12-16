@@ -159,6 +159,7 @@ text = "The hook blocked rm -rf."
         std::path::Path::new(&victim).exists(),
         "PreToolUse hook should have stopped rm -rf"
     );
+    run.assert_transcript_omits(&["clean the build dir", "BLOCKED-MARKER"]);
 }
 
 /// A Stop hook that exits 2 makes Codex send one more request carrying the feedback (as a

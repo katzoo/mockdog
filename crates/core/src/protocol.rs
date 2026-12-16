@@ -10,14 +10,21 @@ pub enum Protocol {
     OpenAiChat,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// The last tool result in a request. Holds request text, so it has no `Serialize`: it is
+/// for matching only and never reaches a transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedToolResult {
     pub tool_use_id: Option<String>,
     pub is_error: bool,
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// What the engine reads from a request to match turns and check expectations.
+///
+/// Holds request text, which can include the harness's own prompt anywhere (system fields,
+/// injected user messages, wrapped tool results). It has no `Serialize` on purpose: the
+/// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedRequest {
     pub protocol: Protocol,
     pub model: String,
@@ -29,10 +36,71 @@ pub struct NormalizedRequest {
     /// Text of everything the harness appended after the model's last output: tool results,
     /// user text, and `system` / `developer` messages. Hook output lands here (for example
     /// `additionalContext` or Stop hook feedback), whichever role the harness puts it in.
-    ///
-    /// Not serialized: it can contain vendor prompts, so it never reaches transcripts.
-    #[serde(skip)]
     pub new_input_text: String,
+    /// Kind and length of each part of `new_input_text`, without the text.
+    pub new_input_parts: Vec<InputPart>,
+}
+
+/// Where a part of the new input came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum InputKind {
+    User,
+    System,
+    Developer,
+    ToolResult,
+    Other,
+}
+
+impl InputKind {
+    fn from_role(role: Option<&str>) -> Self {
+        match role {
+            Some("user") => Self::User,
+            Some("system") => Self::System,
+            Some("developer") => Self::Developer,
+            Some("tool") => Self::ToolResult,
+            _ => Self::Other,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::System => "system",
+            Self::Developer => "developer",
+            Self::ToolResult => "tool_result",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One part of the new input: its kind and length in characters, never its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputPart {
+    pub kind: InputKind,
+    pub chars: usize,
+}
+
+impl InputPart {
+    fn new(kind: InputKind, text: &str) -> Self {
+        Self {
+            kind,
+            chars: text.chars().count(),
+        }
+    }
+}
+
+/// Short text like `tool_result 12 chars, system 40 chars` for failure messages.
+pub fn describe_input_parts(parts: &[InputPart]) -> String {
+    if parts.is_empty() {
+        return "nothing".to_string();
+    }
+    parts
+        .iter()
+        .map(|p| format!("{} {} chars", p.kind.label(), p.chars))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +166,7 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         Protocol::OpenAiResponses => extract_openai_responses_signals(body),
         Protocol::OpenAiChat => extract_openai_chat_signals(body),
     };
-    let new_input_text = extract_new_input_text(protocol, body);
+    let (new_input_text, new_input_parts) = extract_new_input(protocol, body);
 
     NormalizedRequest {
         protocol,
@@ -109,11 +177,13 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         last_user_text,
         last_tool_result,
         new_input_text,
+        new_input_parts,
     }
 }
 
-/// Collects the text of all input items after the last model output item.
-fn extract_new_input_text(protocol: Protocol, body: &Value) -> String {
+/// Collects the text of all input items after the last model output item, and the kind and
+/// length of each part.
+fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart>) {
     let (items, is_model_output): (&[Value], fn(&Value) -> bool) = match protocol {
         Protocol::AnthropicMessages | Protocol::OpenAiChat => (
             body.get("messages")
@@ -123,9 +193,11 @@ fn extract_new_input_text(protocol: Protocol, body: &Value) -> String {
             |msg| msg.get("role").and_then(Value::as_str) == Some("assistant"),
         ),
         Protocol::OpenAiResponses => match body.get("input") {
-            Some(Value::String(s)) => return s.clone(),
+            Some(Value::String(s)) => {
+                return (s.clone(), vec![InputPart::new(InputKind::User, s)]);
+            }
             Some(Value::Array(items)) => (items.as_slice(), is_responses_model_output),
-            _ => return String::new(),
+            _ => return (String::new(), Vec::new()),
         },
     };
 
@@ -134,19 +206,34 @@ fn extract_new_input_text(protocol: Protocol, body: &Value) -> String {
         .rposition(is_model_output)
         .map_or(0, |idx| idx + 1);
 
-    items[start..]
-        .iter()
-        .map(|item| match protocol {
-            Protocol::AnthropicMessages => anthropic_message_text(item),
-            Protocol::OpenAiChat => flatten_content_value(item.get("content")),
+    let mut parts: Vec<(InputKind, String)> = Vec::new();
+    for item in &items[start..] {
+        let role_kind = InputKind::from_role(item.get("role").and_then(Value::as_str));
+        match protocol {
+            Protocol::AnthropicMessages => parts.extend(anthropic_message_parts(item, role_kind)),
+            Protocol::OpenAiChat => {
+                parts.push((role_kind, flatten_content_value(item.get("content"))));
+            }
             Protocol::OpenAiResponses => match item.get("output") {
-                Some(output) => flatten_content_value(Some(output)),
-                None => flatten_content_value(item.get("content")),
+                Some(output) => {
+                    parts.push((InputKind::ToolResult, flatten_content_value(Some(output))));
+                }
+                None => parts.push((role_kind, flatten_content_value(item.get("content")))),
             },
-        })
-        .filter(|text| !text.is_empty())
+        }
+    }
+    parts.retain(|(_, text)| !text.is_empty());
+
+    let summary = parts
+        .iter()
+        .map(|(kind, text)| InputPart::new(*kind, text))
+        .collect();
+    let text = parts
+        .into_iter()
+        .map(|(_, text)| text)
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    (text, summary)
 }
 
 /// Responses API items produced by the model: assistant messages, reasoning, and every
@@ -160,23 +247,27 @@ fn is_responses_model_output(item: &Value) -> bool {
         .is_some_and(|t| t == "reasoning" || t.ends_with("_call"))
 }
 
-fn anthropic_message_text(msg: &Value) -> String {
+fn anthropic_message_parts(msg: &Value, role_kind: InputKind) -> Vec<(InputKind, String)> {
     match msg.get("content") {
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => vec![(role_kind, s.clone())],
         Some(Value::Array(blocks)) => blocks
             .iter()
             .map(|block| match block.get("type").and_then(Value::as_str) {
-                Some("tool_result") => flatten_content_value(block.get("content")),
-                _ => block
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                Some("tool_result") => (
+                    InputKind::ToolResult,
+                    flatten_content_value(block.get("content")),
+                ),
+                _ => (
+                    role_kind,
+                    block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
             })
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -976,10 +1067,39 @@ mod tests {
     }
 
     #[test]
-    fn new_input_text_is_not_serialized() {
-        let body = json!({ "messages": [{ "role": "user", "content": "secret prompt" }] });
+    fn new_input_parts_keep_kind_and_length_only() {
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "read a.txt" },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "x=1" },
+                    { "type": "text", "text": "hello" }
+                ]},
+                { "role": "system", "content": "CTX" }
+            ]
+        });
         let req = normalize_request(Protocol::AnthropicMessages, &body);
-        let value = serde_json::to_value(&req).unwrap();
-        assert!(value.get("new_input_text").is_none());
+        assert_eq!(
+            req.new_input_parts,
+            vec![
+                InputPart {
+                    kind: InputKind::ToolResult,
+                    chars: 3
+                },
+                InputPart {
+                    kind: InputKind::User,
+                    chars: 5
+                },
+                InputPart {
+                    kind: InputKind::System,
+                    chars: 3
+                },
+            ]
+        );
+        assert_eq!(
+            describe_input_parts(&req.new_input_parts),
+            "tool_result 3 chars, user 5 chars, system 3 chars"
+        );
     }
 }

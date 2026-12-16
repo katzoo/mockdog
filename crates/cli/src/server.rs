@@ -6,9 +6,7 @@ use hyper::body::{Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use mockdog_core::{
-    Protocol, RedactionConfig, Scenario, ScenarioEngine, TranscriptSummary, WireResponse,
-};
+use mockdog_core::{Protocol, Scenario, ScenarioEngine, TranscriptSummary, WireResponse};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -53,11 +51,10 @@ pub async fn start_server(
     host: &str,
     port: u16,
     scenario: Scenario,
-    redaction: RedactionConfig,
 ) -> io::Result<MockServerHandle> {
     let listener = TcpListener::bind((host, port)).await?;
     let addr = listener.local_addr()?;
-    let engine = Arc::new(Mutex::new(ScenarioEngine::new(scenario, redaction)));
+    let engine = Arc::new(Mutex::new(ScenarioEngine::new(scenario)));
     let engine_clone = Arc::clone(&engine);
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 

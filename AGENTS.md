@@ -6,7 +6,7 @@
 
 | Path | What |
 |---|---|
-| `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs, redaction. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
+| `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
 | `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
 | `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, shared setup in `common/mod.rs`) |
 | `examples/` | sample scenarios, synthetic only |
@@ -31,14 +31,14 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
-- `NormalizedRequest::new_input_text` is never serialized. It can contain vendor prompts.
+- `NormalizedRequest` holds request text and has no `Serialize` on purpose. The transcript uses `RequestFacts`, an allowlist. A new protocol field never reaches it unless someone adds it there.
 
 ## Rules
 
 1. Point CLIs at `mockdog` only through their documented base URL settings. Never emulate a vendor's private backend.
 2. Run CLI binaries as installed. Never patch them or bundle them into a package.
 3. Use dummy API keys in tests and docs. Never use or store OAuth or subscription tokens. The planned `--record` proxy accepts API keys only.
-4. Never commit or print the system prompt or built-in tool descriptions of a closed-source CLI: not in fixtures, snapshots, test output, docs or issues. Keep redaction on by default and test scenarios synthetic. Transcripts and failure messages show request text only after redaction. Expectations run on the raw request.
+4. Never commit or print the system prompt or built-in tool descriptions of a closed-source CLI: not in fixtures, snapshots, test output, docs or issues. Keep test scenarios synthetic. Transcripts and failure messages never contain request text: `RecordedTurn` keeps only `RequestFacts` (names, counts, lengths). Do not add a field that copies request text. Do not derive `Serialize` on `NormalizedRequest`. `transcript_never_contains_request_text_on_any_path` must keep passing. Expectations run on the full request in memory.
 5. Turn off CLI telemetry in tests (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
 6. No private project names, personal data or local paths outside the repo in code, tests, docs or commit messages.
 

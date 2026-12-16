@@ -1,12 +1,12 @@
 use mockdog::server::start_server;
-use mockdog_core::{RedactionConfig, ScenarioFormat, TranscriptSummary, parse_scenario};
+use mockdog_core::{ScenarioFormat, TranscriptSummary, parse_scenario};
 use serde_json::json;
 
 #[tokio::test]
-async fn anthropic_sse_tool_use_and_redacted_transcript() {
+async fn anthropic_sse_tool_use_and_transcript_without_request_text() {
     let raw = include_str!("../../../examples/anthropic-edit-block.toml");
     let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
-    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+    let handle = start_server("127.0.0.1", 0, scenario)
         .await
         .expect("start server");
 
@@ -106,7 +106,7 @@ async fn anthropic_sse_tool_use_and_redacted_transcript() {
     assert_eq!(streamed_text, "Understood, the hook blocked the edit.");
     assert!(turn2_sse.contains("\"stop_reason\":\"end_turn\""));
 
-    // 5. Inspect redacted transcript endpoint
+    // 5. Inspect the transcript endpoint
     let transcript: TranscriptSummary = client
         .get(format!("{base}/__mockdog/transcript"))
         .send()
@@ -119,22 +119,27 @@ async fn anthropic_sse_tool_use_and_redacted_transcript() {
     assert_eq!(transcript.main_turns_consumed, 2);
     assert_eq!(transcript.side_requests_handled, 1);
     assert!(transcript.all_expectations_passed);
-    // Verify default-on ToS/PII redaction
-    assert_eq!(
+    // The transcript keeps names and lengths, never request text or header values.
+    assert!(
         transcript.records[0]
-            .headers
-            .get("x-api-key")
-            .map(String::as_str),
-        Some("[REDACTED]")
+            .request
+            .header_names
+            .contains(&"x-api-key".to_string())
     );
-    assert_eq!(
-        transcript.records[1].redacted_body["system"],
-        "[REDACTED_SYSTEM_PROMPT]"
-    );
-    assert_eq!(
-        transcript.records[1].redacted_body["tools"][0]["description"],
-        "[REDACTED_TOOL_DESCRIPTION]"
-    );
+    assert_eq!(transcript.records[1].request.tool_names, ["Edit"]);
+    let raw_transcript = serde_json::to_string(&transcript).unwrap();
+    for leaked in [
+        "sk-ant-",
+        "TOP SECRET VENDOR PROMPT",
+        "Internal vendor tool desc",
+        "edit src/app.ts",
+        "title this session",
+    ] {
+        assert!(
+            !raw_transcript.contains(leaked),
+            "transcript contains {leaked:?}: {raw_transcript}"
+        );
+    }
 
     // 6. After all turns & expectations pass, /__mockdog/verify returns 200 OK
     let verify_ok = client
@@ -153,7 +158,7 @@ async fn anthropic_sse_tool_use_and_redacted_transcript() {
 async fn openai_responses_sse_function_call_flow() {
     let raw = include_str!("../../../examples/openai-patch-flow.json");
     let scenario = parse_scenario(raw, ScenarioFormat::Json).expect("valid json scenario");
-    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+    let handle = start_server("127.0.0.1", 0, scenario)
         .await
         .expect("start server");
 
@@ -216,7 +221,7 @@ id = "only"
 text = "Done."
 "#;
     let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
-    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+    let handle = start_server("127.0.0.1", 0, scenario)
         .await
         .expect("start server");
     let client = reqwest::Client::new();

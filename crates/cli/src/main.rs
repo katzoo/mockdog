@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use mockdog::server::start_server;
-use mockdog_core::{RedactionConfig, ScenarioFormat, parse_scenario, validate_scenario};
+use mockdog_core::{ScenarioFormat, parse_scenario, validate_scenario};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -121,7 +121,7 @@ async fn cmd_serve(path: &Path, host: &str, port: u16, print_port: bool) -> Exit
         }
     };
 
-    let handle = match start_server(host, port, scenario, RedactionConfig::default()).await {
+    let handle = match start_server(host, port, scenario).await {
         Ok(h) => h,
         Err(err) => {
             eprintln!("error: failed to bind {host}:{port}: {err}");

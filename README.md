@@ -169,12 +169,24 @@ This is how you check that a Stop hook did *not* block: script only the turns yo
 | `POST /v1/chat/completions` | OpenAI Chat Completions, JSON or SSE |
 | `GET /v1/models` | fixed model list |
 | `GET /__mockdog/verify` | `200` if all turns were used, no extra request came and every check passed, otherwise `422` with `problems` |
-| `GET /__mockdog/transcript` | every recorded request, with redaction applied |
+| `GET /__mockdog/transcript` | every recorded request as names, counts and lengths (no request text) |
 | `GET /__mockdog/health` | `{"status":"ok"}` |
 
-## Redaction
+## What the transcript keeps
 
-Recorded transcripts never contain auth headers (`authorization`, `x-api-key`, `cookie` and any header with `token` or `secret` in its name). By default they also replace the CLI's system prompt, `system` / `developer` messages and built-in tool descriptions with a `[REDACTED_...]` marker. Tool names and input schemas stay visible. Expectations run on the full request before redaction.
+The transcript (`/__mockdog/transcript`, `/__mockdog/verify` and failure messages) never contains text from a request. For each request it keeps only these fields (in `records[].request`):
+
+| Field | Example |
+|---|---|
+| `model`, `stream` | `"claude-sonnet-4-6"`, `true` |
+| `tool_names` | `["Bash", "Edit"]` |
+| `header_names` (no values) | `["anthropic-version", "x-api-key"]` |
+| `new_input`: kind and length of each part the CLI added after the model's last output | `[{"kind": "tool_result", "chars": 120}, {"kind": "system", "chars": 85}]` |
+| `last_tool_result`: id, error flag and length | `{"tool_use_id": "toolu_1", "is_error": true, "chars": 42}` |
+
+A CLI can put its own prompt anywhere: in the system field, in extra user messages, inside tool results. So mockdog does not copy the request and cut out the parts it knows about. It lists what it keeps instead. Anything new in a request stays out. A failure message names the text you expected and says what arrived in its place, for example `expected new input ... to contain 'CTX-1', got tool_result 3 chars, system 40 chars`.
+
+Expectations still run on the full request in memory. It is never written anywhere.
 
 ## Running the end-to-end tests
 
@@ -205,7 +217,7 @@ I wrote these rules after reading the license and terms of each CLI. They keep `
 1. Point the CLI at `mockdog` only through its documented base URL setting (`ANTHROPIC_BASE_URL`, a Codex `model_providers` entry, a provider `baseURL`). Do not emulate a vendor's private backend.
 2. Run the CLI binary as installed. Do not patch it or bundle it into your own package.
 3. Use a dummy API key. `mockdog` never needs an OAuth or subscription token, so do not run it with one.
-4. Do not commit or publish the system prompt or built-in tool descriptions of a closed-source CLI. Keep redaction on and keep test scenarios synthetic.
+4. Do not commit or publish the system prompt or built-in tool descriptions of a closed-source CLI. Keep test scenarios synthetic.
 5. Turn off telemetry in tests (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` for Claude Code).
 
 `mockdog` is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, Google or GitHub. Product names appear here only to describe compatibility.
@@ -214,7 +226,7 @@ I wrote these rules after reading the license and terms of each CLI. They keep `
 
 ```text
 crates/
-├── core/     # mockdog-core: scenario engine, protocol codecs, redaction (no I/O, builds for wasm32)
+├── core/     # mockdog-core: scenario engine, protocol codecs (no I/O, builds for wasm32)
 └── cli/      # mockdog: CLI and HTTP/SSE server (hyper + tokio)
 npm/mockdog/  # npx launcher that runs the binary from the @mockdog/* platform package
 ```
@@ -222,7 +234,7 @@ npm/mockdog/  # npx launcher that runs the binary from the @mockdog/* platform p
 ## Roadmap (`0.1.0`)
 
 - Gemini protocol (`:streamGenerateContent?alt=sse`)
-- `--record` / `--replay` proxy that saves redacted tapes (`.tape.jsonl`). It will accept API keys only and refuse OAuth or subscription tokens.
+- `--record` / `--replay` proxy that saves only the model's replies (text and tool calls) as tapes (`.tape.jsonl`), never the CLI's request text. It will accept API keys only and refuse OAuth or subscription tokens.
 - Browser timeline viewer built from `mockdog-core` compiled to WebAssembly
 
 ## License

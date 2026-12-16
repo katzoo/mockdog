@@ -1,7 +1,7 @@
 use crate::protocol::{
-    NormalizedRequest, Protocol, WireResponse, encode_error, encode_reply, normalize_request,
+    InputPart, NormalizedRequest, Protocol, WireResponse, describe_input_parts, encode_error,
+    encode_reply, normalize_request,
 };
-use crate::redaction::{RedactionConfig, redact_headers, redact_request_body};
 use crate::scenario::{ChaosConfig, Scenario, TurnExpect, TurnReply};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,14 +16,59 @@ pub struct RecordedTurn {
     pub turn_id: Option<String>,
     pub is_side_request: bool,
     pub protocol: Protocol,
-    pub normalized: NormalizedRequest,
-    pub headers: BTreeMap<String, String>,
-    pub redacted_body: Value,
+    pub request: RequestFacts,
     pub expectation_failures: Vec<String>,
     pub injected_error_status: Option<u16>,
     /// The request arrived after every scripted turn was used.
     #[serde(default)]
     pub is_unexpected: bool,
+}
+
+/// What the transcript keeps about a request: names, counts and lengths.
+///
+/// No text from the request is copied here. The harness can put its own prompt in any field
+/// and in any order, so the transcript lists only what mockdog picks, instead of copying the
+/// body and cutting out the parts it knows about.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RequestFacts {
+    pub model: String,
+    pub stream: bool,
+    pub tool_names: Vec<String>,
+    /// Header names only, lowercase and sorted. Values are never kept.
+    pub header_names: Vec<String>,
+    /// Kind and length of each part the harness added after the model's last output.
+    pub new_input: Vec<InputPart>,
+    pub last_tool_result: Option<ToolResultFacts>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToolResultFacts {
+    pub tool_use_id: Option<String>,
+    pub is_error: bool,
+    pub chars: usize,
+}
+
+impl RequestFacts {
+    fn new(req: &NormalizedRequest, headers: &BTreeMap<String, String>) -> Self {
+        let mut header_names: Vec<String> =
+            headers.keys().map(|k| k.to_ascii_lowercase()).collect();
+        header_names.sort();
+        header_names.dedup();
+        Self {
+            model: req.model.clone(),
+            stream: req.stream,
+            tool_names: req.tool_names.clone(),
+            header_names,
+            new_input: req.new_input_parts.clone(),
+            last_tool_result: req.last_tool_result.as_ref().map(|tr| ToolResultFacts {
+                tool_use_id: tr.tool_use_id.clone(),
+                is_error: tr.is_error,
+                chars: tr.content.chars().count(),
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -48,7 +93,6 @@ pub struct EngineOutcome {
 
 pub struct ScenarioEngine {
     scenario: Scenario,
-    redaction: RedactionConfig,
     next_turn_idx: usize,
     seq: usize,
     side_requests_handled: usize,
@@ -58,10 +102,9 @@ pub struct ScenarioEngine {
 }
 
 impl ScenarioEngine {
-    pub fn new(scenario: Scenario, redaction: RedactionConfig) -> Self {
+    pub fn new(scenario: Scenario) -> Self {
         Self {
             scenario,
-            redaction,
             next_turn_idx: 0,
             seq: 0,
             side_requests_handled: 0,
@@ -79,8 +122,7 @@ impl ScenarioEngine {
     ) -> EngineOutcome {
         self.seq += 1;
         let normalized = normalize_request(protocol, raw_body);
-        let headers = redact_headers(raw_headers, &self.redaction);
-        let redacted_body = redact_request_body(raw_body, &self.redaction);
+        let request = RequestFacts::new(&normalized, raw_headers);
 
         // Side-Request Router: background calls without tools (e.g. session title / classifier)
         // never consume a scripted main-loop turn when the scenario defines tools or side reply.
@@ -99,9 +141,7 @@ impl ScenarioEngine {
                 turn_id: None,
                 is_side_request: true,
                 protocol,
-                normalized,
-                headers,
-                redacted_body,
+                request,
                 expectation_failures: Vec::new(),
                 injected_error_status: None,
                 is_unexpected: false,
@@ -134,9 +174,7 @@ impl ScenarioEngine {
                 turn_id: None,
                 is_side_request: false,
                 protocol,
-                normalized,
-                headers,
-                redacted_body,
+                request,
                 expectation_failures: vec![failure.clone()],
                 injected_error_status: None,
                 is_unexpected: true,
@@ -164,9 +202,7 @@ impl ScenarioEngine {
                 turn_id: Some(turn.id.clone()),
                 is_side_request: false,
                 protocol,
-                normalized,
-                headers,
-                redacted_body,
+                request,
                 expectation_failures: Vec::new(),
                 injected_error_status: Some(status),
                 is_unexpected: false,
@@ -195,9 +231,7 @@ impl ScenarioEngine {
             turn_id: Some(turn.id.clone()),
             is_side_request: false,
             protocol,
-            normalized,
-            headers,
-            redacted_body,
+            request,
             expectation_failures: expectation_failures.clone(),
             injected_error_status: None,
             is_unexpected: false,
@@ -246,8 +280,8 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
             .is_some_and(|t| t.contains(needle));
         if !found {
             failures.push(format!(
-                "expected user prompt to contain '{needle}', got {:?}",
-                req.last_user_text
+                "expected user prompt to contain '{needle}', got {}",
+                describe_text(req.last_user_text.as_deref(), "no user text")
             ));
         }
     }
@@ -259,8 +293,11 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
             .is_some_and(|tr| tr.content.contains(needle));
         if !found {
             failures.push(format!(
-                "expected last tool_result to contain '{needle}', got {:?}",
-                req.last_tool_result.as_ref().map(|tr| &tr.content)
+                "expected last tool_result to contain '{needle}', got {}",
+                describe_text(
+                    req.last_tool_result.as_ref().map(|tr| tr.content.as_str()),
+                    "no tool_result"
+                )
             ));
         }
     }
@@ -289,9 +326,9 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
     if let Some(needle) = &expect.new_input_contains
         && !req.new_input_text.contains(needle.as_str())
     {
-        // The new input can hold vendor prompts, so the failure names only the needle.
         failures.push(format!(
-            "expected new input since the last model output to contain '{needle}'"
+            "expected new input since the last model output to contain '{needle}', got {}",
+            describe_input_parts(&req.new_input_parts)
         ));
     }
 
@@ -299,11 +336,20 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
         && req.new_input_text.contains(needle.as_str())
     {
         failures.push(format!(
-            "expected new input since the last model output not to contain '{needle}'"
+            "expected new input since the last model output not to contain '{needle}', got {}",
+            describe_input_parts(&req.new_input_parts)
         ));
     }
 
     failures
+}
+
+/// Failure messages never quote request text, only its length.
+fn describe_text(text: Option<&str>, missing: &str) -> String {
+    match text {
+        Some(t) => format!("{} chars", t.chars().count()),
+        None => missing.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -335,7 +381,7 @@ last_tool_result_is_error = true
 text = "Blocked as expected."
 "#;
         let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
-        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let mut engine = ScenarioEngine::new(scenario);
         let headers = BTreeMap::new();
 
         // Background request without tools (e.g. session title)
@@ -396,7 +442,7 @@ retry_after_secs = 1
 text = "Recovered."
 "#;
         let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
-        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let mut engine = ScenarioEngine::new(scenario);
         let headers = BTreeMap::new();
         let req = json!({
             "model": "claude-sonnet-4-6",
@@ -429,7 +475,7 @@ id = "only"
 text = "Done."
 "#;
         let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
-        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let mut engine = ScenarioEngine::new(scenario);
         let headers = BTreeMap::new();
         let req = json!({
             "model": "claude-sonnet-4-6",
@@ -485,7 +531,7 @@ new_input_not_contains = "STOP-1"
 text = "ok"
 "#;
         let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
-        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let mut engine = ScenarioEngine::new(scenario);
         let headers = BTreeMap::new();
         let tools = json!([{ "name": "Read", "input_schema": {} }]);
 
@@ -527,11 +573,190 @@ text = "ok"
         assert_eq!(
             out3.expectation_failures,
             vec![
-                "expected new input since the last model output to contain 'never sent'"
+                "expected new input since the last model output to contain 'never sent', \
+                 got user 26 chars"
                     .to_string(),
-                "expected new input since the last model output not to contain 'STOP-1'"
+                "expected new input since the last model output not to contain 'STOP-1', \
+                 got user 26 chars"
                     .to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn expectations_see_text_that_the_transcript_never_keeps() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "only"
+[turns.expect]
+user_prompt_contains = "STOP-1"
+[turns.reply]
+text = "ok"
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let req = json!({
+            "model": "m",
+            "messages": [{ "role": "user", "content": [
+                { "type": "text", "text": "<system-reminder>Stop hook feedback: STOP-1</system-reminder>" },
+                { "type": "text", "text": "go on" }
+            ]}]
+        });
+
+        let out = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert!(
+            out.expectation_failures.is_empty(),
+            "{:?}",
+            out.expectation_failures
+        );
+        let transcript = serde_json::to_string(&engine.summary()).unwrap();
+        assert!(!transcript.contains("STOP-1"), "{transcript}");
+        assert!(!transcript.contains("go on"), "{transcript}");
+    }
+
+    /// Every string in these requests contains `SECRET`, in known fields and in fields no
+    /// protocol has today. The transcript, including failure messages, must not contain it on
+    /// any path: side request, injected error, scripted turn with failing checks, unexpected.
+    #[test]
+    fn transcript_never_contains_request_text_on_any_path() {
+        let raw = r#"
+spec_version = 1
+[side_requests]
+reply_when_no_tools = "side"
+[[turns]]
+id = "t1"
+[turns.chaos]
+fail_once_status = 529
+[turns.expect]
+user_prompt_contains = "absent-1"
+last_tool_result_contains = "absent-2"
+new_input_contains = "absent-3"
+new_input_not_contains = "output"
+[[turns.reply.tool_calls]]
+id = "toolu_1"
+name = "Bash"
+"#;
+        let schema = json!({ "type": "object", "properties": {
+            "cmd": { "type": "string", "description": "SECRET schema" }
+        }});
+        let bodies = [
+            (
+                Protocol::AnthropicMessages,
+                json!({
+                    "model": "m",
+                    "system": [{ "type": "text", "text": "SECRET system" }],
+                    "tools": [{ "name": "Bash", "description": "SECRET tool", "input_schema": schema }],
+                    "metadata": { "user_id": "SECRET metadata" },
+                    "future_field": { "deep": [{ "text": "SECRET future" }] },
+                    "messages": [
+                        { "role": "user", "content": [
+                            { "type": "text", "text": "<system-reminder>SECRET reminder</system-reminder>" }
+                        ]},
+                        { "role": "assistant", "content": [
+                            { "type": "text", "text": "SECRET assistant" },
+                            { "type": "tool_use", "id": "toolu_1", "name": "Bash",
+                              "input": { "cmd": "SECRET input" } }
+                        ]},
+                        { "role": "user", "content": [
+                            { "type": "tool_result", "tool_use_id": "toolu_1",
+                              "content": "SECRET output" },
+                            { "type": "text", "text": "SECRET user" },
+                            { "type": "future_block", "payload": "SECRET block" }
+                        ]},
+                        { "role": "system", "content": "SECRET hook context" }
+                    ]
+                }),
+            ),
+            (
+                Protocol::OpenAiResponses,
+                json!({
+                    "model": "m",
+                    "instructions": "SECRET instructions",
+                    "tools": [{ "type": "function", "name": "Bash", "description": "SECRET tool",
+                                "parameters": schema }],
+                    "prompt_cache_key": "SECRET cache",
+                    "future_field": ["SECRET future"],
+                    "input": [
+                        { "type": "message", "role": "developer",
+                          "content": [{ "type": "input_text", "text": "SECRET developer" }] },
+                        { "type": "message", "role": "user",
+                          "content": [{ "type": "input_text", "text": "SECRET user" }] },
+                        { "type": "reasoning", "encrypted_content": "SECRET reasoning" },
+                        { "type": "function_call", "name": "Bash", "call_id": "call_1",
+                          "arguments": "{\"cmd\":\"SECRET args\"}" },
+                        { "type": "message", "role": "developer",
+                          "content": [{ "type": "input_text", "text": "SECRET hook context" }] },
+                        { "type": "function_call_output", "call_id": "call_1",
+                          "output": "SECRET output" }
+                    ]
+                }),
+            ),
+            (
+                Protocol::OpenAiChat,
+                json!({
+                    "model": "m",
+                    "tools": [{ "type": "function", "function": {
+                        "name": "Bash", "description": "SECRET tool", "parameters": schema
+                    }}],
+                    "future_field": "SECRET future",
+                    "messages": [
+                        { "role": "system", "content": "SECRET system" },
+                        { "role": "user", "content": "SECRET user" },
+                        { "role": "assistant", "content": "SECRET assistant", "tool_calls": [{
+                            "id": "call_1", "type": "function",
+                            "function": { "name": "Bash", "arguments": "SECRET args" }
+                        }]},
+                        { "role": "tool", "tool_call_id": "call_1", "content": "SECRET output" },
+                        { "role": "developer", "content": "SECRET hook context" }
+                    ]
+                }),
+            ),
+        ];
+        let headers = BTreeMap::from([
+            ("x-api-key".to_string(), "SECRET key".to_string()),
+            ("user-agent".to_string(), "SECRET agent".to_string()),
+        ]);
+
+        for (protocol, body) in bodies {
+            let mut side = body.clone();
+            side.as_object_mut().unwrap().remove("tools");
+
+            let mut engine =
+                ScenarioEngine::new(parse_scenario(raw, ScenarioFormat::Toml).unwrap());
+            engine.handle_request(protocol, &headers, &side);
+            engine.handle_request(protocol, &headers, &body);
+            let scripted = engine.handle_request(protocol, &headers, &body);
+            engine.handle_request(protocol, &headers, &body);
+
+            assert_eq!(scripted.expectation_failures.len(), 4, "{protocol:?}");
+            let summary = engine.summary();
+            let paths: Vec<_> = summary
+                .records
+                .iter()
+                .map(|r| (r.is_side_request, r.injected_error_status, r.is_unexpected))
+                .collect();
+            assert_eq!(
+                paths,
+                [
+                    (true, None, false),
+                    (false, Some(529), false),
+                    (false, None, false),
+                    (false, None, true),
+                ],
+                "{protocol:?}"
+            );
+            assert_eq!(summary.records[2].request.tool_names, ["Bash"]);
+            assert_eq!(
+                summary.records[2].request.header_names,
+                ["user-agent", "x-api-key"]
+            );
+
+            let transcript = serde_json::to_string(&summary).unwrap();
+            assert!(
+                !transcript.contains("SECRET"),
+                "{protocol:?} transcript leaks request text: {transcript}"
+            );
+        }
     }
 }

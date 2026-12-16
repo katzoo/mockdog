@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use mockdog::server::start_server;
-use mockdog_core::{RedactionConfig, ScenarioFormat, TranscriptSummary, parse_scenario};
+use mockdog_core::{ScenarioFormat, TranscriptSummary, parse_scenario};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -86,6 +86,18 @@ pub struct Run {
 }
 
 impl Run {
+    /// Asserts that none of `texts` (prompt, hook output, file content the CLI sent to
+    /// mockdog) appears in the transcript. The transcript keeps no request text at all.
+    pub fn assert_transcript_omits(&self, texts: &[&str]) {
+        let transcript = serde_json::to_string(&self.summary).expect("serialize transcript");
+        for text in texts {
+            assert!(
+                !transcript.contains(text),
+                "transcript contains {text:?}: {transcript}"
+            );
+        }
+    }
+
     pub fn stdout(&self) -> String {
         String::from_utf8_lossy(&self.output.stdout).into_owned()
     }
@@ -124,7 +136,7 @@ impl Run {
 /// base URL, runs it to completion and returns its output with the transcript summary.
 pub async fn run_against_mockdog(scenario_toml: &str, build: impl FnOnce(&str) -> Command) -> Run {
     let scenario = parse_scenario(scenario_toml, ScenarioFormat::Toml).expect("valid scenario");
-    let server = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+    let server = start_server("127.0.0.1", 0, scenario)
         .await
         .expect("start mockdog server");
 
