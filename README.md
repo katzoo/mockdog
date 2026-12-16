@@ -10,7 +10,7 @@ Testing hooks (`PreToolUse`, `PostToolUse`, `Stop`), MCP servers, and skills aga
 
 - **Built for real coding harnesses (Side-Request Router):** coding CLIs emit background requests without tools (session title generation, classifiers, `/v1/messages/count_tokens`). `mockdog` handles them automatically without consuming scripted main-loop turns.
 - **One scenario across protocols:** write a single TOML or JSON scenario and point Anthropic Messages (`/v1/messages`), OpenAI Responses (`/v1/responses`), or OpenAI Chat (`/v1/chat/completions`) clients at the same server.
-- **CI-ready verification (`/__mockdog/verify`):** returns `200 OK` only if all scripted turns were consumed and every `expect` assertion passed, or `422` with structured failure details — works with a plain `curl -f` in bash.
+- **CI-ready verification (`/__mockdog/verify`):** returns `200 OK` only if all scripted turns were consumed, no request arrived after the last turn and every `expect` assertion passed, or `422` with structured failure details — works with a plain `curl -f` in bash.
 - **Default-on ToS & privacy redaction:** auth headers (`authorization`, `x-api-key`, `cookie`) and vendor `system` prompts / built-in tool descriptions are stripped from recorded transcripts by default.
 - **Pure Rust core (`crates/core`, zero I/O, WASM-ready):** single `<2 MB` native binary with `<1 ms` startup (no Node/Python/JVM runtime required), ready to compile the exact same engine to `wasm32` for browser visualizations.
 
@@ -81,17 +81,84 @@ text = "Understood, the hook blocked the edit."
 
 Each turn also supports optional `[turns.chaos]` modifiers: `ttft_ms`, `chunk_delay_ms`, `fail_once_status` (`429`/`529`), `retry_after_secs`, and `drop_after_chunks`.
 
+## Expectations (`[turns.expect]`)
+
+Each key is optional. A failed check is recorded on the turn and makes `/__mockdog/verify` return `422`.
+
+| Key | Passes when |
+|---|---|
+| `user_prompt_contains` | the last user text contains the value |
+| `last_tool_result_contains` | the last tool result contains the value |
+| `last_tool_result_is_error` | the last tool result has this `is_error` flag (Anthropic only, OpenAI has no such flag) |
+| `last_tool_use_id` | the last tool result answers this tool call id |
+| `new_input_contains` | the input the harness added after the model's last output contains the value |
+| `new_input_not_contains` | the same input does not contain the value |
+
+"New input" is everything after the last assistant message or tool call in the request: tool results, user text and `system` / `developer` messages. Hook output reaches the model there. Each harness uses a different role for it:
+
+| Hook output | Claude Code 2.1.348 | Codex CLI 0.166.0 |
+|---|---|---|
+| PostToolUse `additionalContext` | `system` message after the `tool_result` | `developer` message before the `function_call_output` |
+| Stop hook, `exit 2` + stderr | new user message, `Stop hook feedback: ...` | new user message, `<hook_prompt ...>...</hook_prompt>` |
+| any hook, `exit 1` + stderr | not sent to the model | not sent to the model |
+
+`new_input_contains` checks the text, not the role, so one scenario works for both harnesses. Use `new_input_not_contains` to check that a hook stayed silent.
+
+## Requests after the last turn
+
+When the harness sends a main request after every scripted turn was used, `mockdog` records it as a failure (`unexpected_requests` in `/__mockdog/verify`). It answers with a plain `end_turn` text reply, so the harness stops cleanly instead of retrying a `5xx`. The scenario still fails. This is how you check that a Stop hook did *not* block: script only the turns you expect. Any extra turn shows up as a problem.
+
 ## Verifying against a real harness
 
-Standard `cargo test --workspace` runs completely offline with zero external dependencies. If you have `claude` installed locally, you can also run the opt-in real-harness E2E tests (isolated in `/dev/shm` with a dummy API key, ~0.1s total):
+Standard `cargo test --workspace` runs completely offline with zero external dependencies. If you have `claude` or `codex` installed locally, you can also run the opt-in real-harness E2E tests. Each test runs in a throwaway directory in `/dev/shm` with a dummy API key and takes well under a second:
 
 ```bash
 cargo test -p mockdog --test claude_code_e2e -- --ignored --nocapture
+cargo test -p mockdog --test codex_e2e -- --ignored --nocapture
 ```
 
-It runs two real `claude -p` sessions against `mockdog`:
-1. `PreToolUse` blocks an `Edit` (`exit 2`), leaves the file untouched, and feeds the rejection back into Turn 2.
-2. `Read` → `Edit` modifies the file on disk and fires a real `PostToolUse` hook.
+| Test | Checks |
+|---|---|
+| `claude_code_runs_pre_tool_use_hook_and_blocks_edit` | PreToolUse `exit 2` blocks `Edit`, the file stays untouched, the reason comes back as an error `tool_result` |
+| `claude_code_applies_edit_and_runs_post_tool_use_hook` | `Read` then `Edit` changes the file on disk and fires PostToolUse |
+| `claude_code_delivers_additional_context_and_drops_exit_1_output` | `additionalContext` reaches the model, stderr of a hook that exits 1 does not |
+| `claude_code_stop_hook_block_adds_one_turn_with_feedback` | Stop `exit 2` adds exactly one turn with the feedback, `stop_hook_active` ends the loop |
+| `claude_code_passing_stop_hook_adds_no_turn` | a passing Stop hook adds no request |
+| `codex_delivers_additional_context_and_drops_exit_1_output` | same channel check for Codex, with `exec_command` output as `function_call_output` |
+| `codex_pre_tool_use_hook_blocks_command` | PreToolUse `exit 2` stops `rm -rf` and returns the reason |
+| `codex_stop_hook_block_adds_one_turn_with_feedback` | Stop `exit 2` adds one turn with a `<hook_prompt>` message |
+
+Notes:
+- Hook scripts in these tests run as `sh <path>`. `/dev/shm` is often mounted `noexec`. A hook that cannot start fails silently in the harness.
+- Codex reads hooks from `config.toml` only after they are trusted. The tests pass `--dangerously-bypass-hook-trust` because the sandbox is thrown away after each run.
+
+### Pointing Codex at `mockdog`
+
+Codex has no base-URL environment variable for this, so use a custom provider in an isolated `CODEX_HOME`:
+
+```toml
+# $CODEX_HOME/config.toml
+model = "mockdog-model"
+model_provider = "mockdog"
+approval_policy = "never"
+
+[model_providers.mockdog]
+name = "mockdog"
+base_url = "http://127.0.0.1:<port>/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+
+[features]
+hooks = true
+```
+
+```bash
+CODEX_HOME="$DIR/codex-home" HOME="$DIR/home" \
+  codex exec --skip-git-repo-check --dangerously-bypass-hook-trust "fix the bug" < /dev/null
+```
+
+`codex exec` reads extra input from stdin when it is not a terminal, so close it (`< /dev/null`) in scripts.
 
 ## Workspace layout
 
