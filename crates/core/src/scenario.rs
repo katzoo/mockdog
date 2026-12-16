@@ -61,6 +61,14 @@ pub struct TurnExpect {
     pub last_tool_result_is_error: Option<bool>,
     #[serde(default)]
     pub last_tool_use_id: Option<String>,
+    /// Everything the harness appended since the model's last output (tool results, user
+    /// text, `system` / `developer` messages) must contain this text. Use it to check that
+    /// hook output (`additionalContext`, Stop hook feedback) reached the model.
+    #[serde(default)]
+    pub new_input_contains: Option<String>,
+    /// Opposite of `new_input_contains`: use it to check that a hook stayed silent.
+    #[serde(default)]
+    pub new_input_not_contains: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

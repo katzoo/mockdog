@@ -6,13 +6,9 @@ use crate::scenario::{ChaosConfig, Scenario, TurnExpect, TurnReply};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
-use thiserror::Error;
 
-#[derive(Debug, Error)]
-pub enum EngineError {
-    #[error("scenario exhausted: received unexpected turn #{0} (scenario has {1} turns)")]
-    ScenarioExhausted(usize, usize),
-}
+/// Text sent back for a main-loop request that arrives after every scripted turn was used.
+pub const UNEXPECTED_REQUEST_REPLY: &str = "mockdog: no scripted turn left for this request.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RecordedTurn {
@@ -25,6 +21,9 @@ pub struct RecordedTurn {
     pub redacted_body: Value,
     pub expectation_failures: Vec<String>,
     pub injected_error_status: Option<u16>,
+    /// The request arrived after every scripted turn was used.
+    #[serde(default)]
+    pub is_unexpected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,6 +32,7 @@ pub struct TranscriptSummary {
     pub total_turns_defined: usize,
     pub main_turns_consumed: usize,
     pub side_requests_handled: usize,
+    pub unexpected_requests: usize,
     pub all_expectations_passed: bool,
     pub records: Vec<RecordedTurn>,
 }
@@ -42,6 +42,7 @@ pub struct EngineOutcome {
     pub wire: WireResponse,
     pub turn_id: Option<String>,
     pub is_side_request: bool,
+    pub is_unexpected: bool,
     pub expectation_failures: Vec<String>,
 }
 
@@ -51,6 +52,7 @@ pub struct ScenarioEngine {
     next_turn_idx: usize,
     seq: usize,
     side_requests_handled: usize,
+    unexpected_requests: usize,
     fired_fail_once: HashSet<usize>,
     records: Vec<RecordedTurn>,
 }
@@ -63,6 +65,7 @@ impl ScenarioEngine {
             next_turn_idx: 0,
             seq: 0,
             side_requests_handled: 0,
+            unexpected_requests: 0,
             fired_fail_once: HashSet::new(),
             records: Vec::new(),
         }
@@ -73,7 +76,7 @@ impl ScenarioEngine {
         protocol: Protocol,
         raw_headers: &BTreeMap<String, String>,
         raw_body: &Value,
-    ) -> Result<EngineOutcome, EngineError> {
+    ) -> EngineOutcome {
         self.seq += 1;
         let normalized = normalize_request(protocol, raw_body);
         let headers = redact_headers(raw_headers, &self.redaction);
@@ -101,20 +104,50 @@ impl ScenarioEngine {
                 redacted_body,
                 expectation_failures: Vec::new(),
                 injected_error_status: None,
+                is_unexpected: false,
             });
-            return Ok(EngineOutcome {
+            return EngineOutcome {
                 wire,
                 turn_id: None,
                 is_side_request: true,
+                is_unexpected: false,
                 expectation_failures: Vec::new(),
-            });
+            };
         }
 
+        // A request after the last scripted turn is a failure (for example a Stop hook that
+        // blocked when it should not). Record it and end the turn with plain text, so the
+        // harness stops instead of retrying a 5xx.
         if self.next_turn_idx >= self.scenario.turns.len() {
-            return Err(EngineError::ScenarioExhausted(
-                self.next_turn_idx + 1,
-                self.scenario.turns.len(),
-            ));
+            self.unexpected_requests += 1;
+            let failure = format!(
+                "unexpected request: all {} scripted turn(s) were already used",
+                self.scenario.turns.len()
+            );
+            let reply = TurnReply {
+                text: UNEXPECTED_REQUEST_REPLY.to_string(),
+                tool_calls: Vec::new(),
+            };
+            let wire = encode_reply(&normalized, &reply, self.seq, ChaosConfig::default());
+            self.records.push(RecordedTurn {
+                seq: self.seq,
+                turn_id: None,
+                is_side_request: false,
+                protocol,
+                normalized,
+                headers,
+                redacted_body,
+                expectation_failures: vec![failure.clone()],
+                injected_error_status: None,
+                is_unexpected: true,
+            });
+            return EngineOutcome {
+                wire,
+                turn_id: None,
+                is_side_request: false,
+                is_unexpected: true,
+                expectation_failures: vec![failure],
+            };
         }
 
         let turn_idx = self.next_turn_idx;
@@ -136,13 +169,15 @@ impl ScenarioEngine {
                 redacted_body,
                 expectation_failures: Vec::new(),
                 injected_error_status: Some(status),
+                is_unexpected: false,
             });
-            return Ok(EngineOutcome {
+            return EngineOutcome {
                 wire,
                 turn_id: Some(turn.id),
                 is_side_request: false,
+                is_unexpected: false,
                 expectation_failures: Vec::new(),
-            });
+            };
         }
 
         let expectation_failures = turn
@@ -165,14 +200,16 @@ impl ScenarioEngine {
             redacted_body,
             expectation_failures: expectation_failures.clone(),
             injected_error_status: None,
+            is_unexpected: false,
         });
 
-        Ok(EngineOutcome {
+        EngineOutcome {
             wire,
             turn_id: Some(turn.id),
             is_side_request: false,
+            is_unexpected: false,
             expectation_failures,
-        })
+        }
     }
 
     pub fn summary(&self) -> TranscriptSummary {
@@ -185,6 +222,7 @@ impl ScenarioEngine {
             total_turns_defined: self.scenario.turns.len(),
             main_turns_consumed: self.next_turn_idx,
             side_requests_handled: self.side_requests_handled,
+            unexpected_requests: self.unexpected_requests,
             all_expectations_passed,
             records: self.records.clone(),
         }
@@ -248,6 +286,23 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
         }
     }
 
+    if let Some(needle) = &expect.new_input_contains
+        && !req.new_input_text.contains(needle.as_str())
+    {
+        // The new input can hold vendor prompts, so the failure names only the needle.
+        failures.push(format!(
+            "expected new input since the last model output to contain '{needle}'"
+        ));
+    }
+
+    if let Some(needle) = &expect.new_input_not_contains
+        && req.new_input_text.contains(needle.as_str())
+    {
+        failures.push(format!(
+            "expected new input since the last model output not to contain '{needle}'"
+        ));
+    }
+
     failures
 }
 
@@ -289,9 +344,7 @@ text = "Blocked as expected."
             "stream": false,
             "messages": [{ "role": "user", "content": "Generate a short title" }]
         });
-        let bg_out = engine
-            .handle_request(Protocol::AnthropicMessages, &headers, &bg)
-            .unwrap();
+        let bg_out = engine.handle_request(Protocol::AnthropicMessages, &headers, &bg);
         assert!(bg_out.is_side_request);
         assert_eq!(engine.summary().main_turns_consumed, 0);
 
@@ -302,9 +355,7 @@ text = "Blocked as expected."
             "tools": [{ "name": "Edit", "input_schema": {} }],
             "messages": [{ "role": "user", "content": "edit src/app.ts" }]
         });
-        let out1 = engine
-            .handle_request(Protocol::AnthropicMessages, &headers, &turn1)
-            .unwrap();
+        let out1 = engine.handle_request(Protocol::AnthropicMessages, &headers, &turn1);
         assert!(!out1.is_side_request);
         assert_eq!(out1.turn_id.as_deref(), Some("t1"));
 
@@ -323,9 +374,7 @@ text = "Blocked as expected."
                 }]}
             ]
         });
-        let out2 = engine
-            .handle_request(Protocol::AnthropicMessages, &headers, &turn2)
-            .unwrap();
+        let out2 = engine.handle_request(Protocol::AnthropicMessages, &headers, &turn2);
         assert!(out2.expectation_failures.is_empty());
 
         let summary = engine.summary();
@@ -355,22 +404,134 @@ text = "Recovered."
             "messages": [{ "role": "user", "content": "hi" }]
         });
 
-        let first = engine
-            .handle_request(Protocol::AnthropicMessages, &headers, &req)
-            .unwrap();
+        let first = engine.handle_request(Protocol::AnthropicMessages, &headers, &req);
         match first.wire {
             WireResponse::Json { status, .. } => assert_eq!(status, 429),
             _ => panic!("expected 429 JSON error"),
         }
         assert_eq!(engine.summary().main_turns_consumed, 0);
 
-        let second = engine
-            .handle_request(Protocol::AnthropicMessages, &headers, &req)
-            .unwrap();
+        let second = engine.handle_request(Protocol::AnthropicMessages, &headers, &req);
         match second.wire {
             WireResponse::Json { status, .. } => assert_eq!(status, 200),
             _ => panic!("expected 200 JSON reply"),
         }
         assert_eq!(engine.summary().main_turns_consumed, 1);
+    }
+
+    #[test]
+    fn request_after_last_turn_is_recorded_as_unexpected_and_ends_the_turn() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "only"
+[turns.reply]
+text = "Done."
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let headers = BTreeMap::new();
+        let req = json!({
+            "model": "claude-sonnet-4-6",
+            "stream": false,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+
+        engine.handle_request(Protocol::AnthropicMessages, &headers, &req);
+        let extra = engine.handle_request(Protocol::AnthropicMessages, &headers, &req);
+
+        assert!(extra.is_unexpected);
+        assert_eq!(extra.turn_id, None);
+        match extra.wire {
+            WireResponse::Json { status, body, .. } => {
+                assert_eq!(status, 200);
+                assert_eq!(body["stop_reason"], "end_turn");
+                assert_eq!(body["content"][0]["text"], UNEXPECTED_REQUEST_REPLY);
+            }
+            other => panic!("expected JSON reply, got {other:?}"),
+        }
+
+        let summary = engine.summary();
+        assert_eq!(summary.main_turns_consumed, 1);
+        assert_eq!(summary.unexpected_requests, 1);
+        assert!(!summary.all_expectations_passed);
+        assert!(summary.records[1].is_unexpected);
+    }
+
+    #[test]
+    fn new_input_expectations_check_text_since_last_model_output() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "t1"
+[[turns.reply.tool_calls]]
+id = "toolu_1"
+name = "Read"
+
+[[turns]]
+id = "t2"
+[turns.expect]
+new_input_contains = "CTX-1"
+new_input_not_contains = "show me"
+[turns.reply]
+text = "ok"
+
+[[turns]]
+id = "t3"
+[turns.expect]
+new_input_contains = "never sent"
+new_input_not_contains = "STOP-1"
+[turns.reply]
+text = "ok"
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario, RedactionConfig::default());
+        let headers = BTreeMap::new();
+        let tools = json!([{ "name": "Read", "input_schema": {} }]);
+
+        let first = json!({
+            "model": "m", "tools": tools,
+            "messages": [{ "role": "user", "content": "show me a.txt" }]
+        });
+        engine.handle_request(Protocol::AnthropicMessages, &headers, &first);
+
+        let second = json!({
+            "model": "m", "tools": tools,
+            "messages": [
+                { "role": "user", "content": "show me a.txt" },
+                { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "toolu_1", "name": "Read", "input": {} }
+                ]},
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "x=1" }
+                ]},
+                { "role": "system", "content": "hook additional context: CTX-1" }
+            ]
+        });
+        let out2 = engine.handle_request(Protocol::AnthropicMessages, &headers, &second);
+        assert!(
+            out2.expectation_failures.is_empty(),
+            "{:?}",
+            out2.expectation_failures
+        );
+
+        let third = json!({
+            "model": "m", "tools": tools,
+            "messages": [
+                { "role": "user", "content": "show me a.txt" },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": "Stop hook feedback: STOP-1" }
+            ]
+        });
+        let out3 = engine.handle_request(Protocol::AnthropicMessages, &headers, &third);
+        assert_eq!(
+            out3.expectation_failures,
+            vec![
+                "expected new input since the last model output to contain 'never sent'"
+                    .to_string(),
+                "expected new input since the last model output not to contain 'STOP-1'"
+                    .to_string(),
+            ]
+        );
     }
 }

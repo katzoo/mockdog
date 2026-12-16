@@ -78,8 +78,12 @@ pub fn redact_request_body(body: &Value, cfg: &RedactionConfig) -> Value {
             }
         }
 
-        // OpenAI Chat Completions `messages` with role == "system" or "developer"
-        if let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+        // `system` / `developer` messages inside Anthropic or OpenAI Chat `messages` and
+        // OpenAI Responses `input` (Codex sends its instructions there).
+        for key in ["messages", "input"] {
+            let Some(messages) = obj.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
             for msg in messages {
                 let is_system_role = msg
                     .get("role")
@@ -171,5 +175,26 @@ mod tests {
             "[REDACTED_TOOL_DESCRIPTION]"
         );
         assert_eq!(clean_body["messages"][0]["content"], "fix bug");
+    }
+
+    #[test]
+    fn redacts_developer_messages_in_responses_input() {
+        let body = json!({
+            "model": "gpt-5",
+            "instructions": "Proprietary harness instructions",
+            "input": [
+                { "type": "message", "role": "developer",
+                  "content": [{ "type": "input_text", "text": "vendor skills prompt" }] },
+                { "type": "message", "role": "user",
+                  "content": [{ "type": "input_text", "text": "fix bug" }] },
+                { "type": "function_call_output", "call_id": "call_1", "output": "ok" }
+            ]
+        });
+
+        let clean = redact_request_body(&body, &RedactionConfig::default());
+        assert_eq!(clean["instructions"], "[REDACTED_SYSTEM_PROMPT]");
+        assert_eq!(clean["input"][0]["content"], "[REDACTED_SYSTEM_PROMPT]");
+        assert_eq!(clean["input"][1]["content"][0]["text"], "fix bug");
+        assert_eq!(clean["input"][2]["output"], "ok");
     }
 }

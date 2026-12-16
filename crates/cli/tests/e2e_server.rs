@@ -205,3 +205,57 @@ async fn openai_responses_sse_function_call_flow() {
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn request_after_last_turn_fails_verify_without_a_server_error() {
+    let raw = r#"
+spec_version = 1
+[[turns]]
+id = "only"
+[turns.reply]
+text = "Done."
+"#;
+    let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
+    let handle = start_server("127.0.0.1", 0, scenario, RedactionConfig::default())
+        .await
+        .expect("start server");
+    let client = reqwest::Client::new();
+    let base = handle.base_url();
+    let request = json!({
+        "model": "claude-sonnet-4-6",
+        "stream": false,
+        "messages": [{ "role": "user", "content": "hi" }]
+    });
+
+    for _ in 0..2 {
+        let resp = client
+            .post(format!("{base}/v1/messages"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        // The extra request still gets a clean end_turn, so a real harness stops instead of
+        // retrying a 5xx.
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+
+    let verify = client
+        .get(format!("{base}/__mockdog/verify"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify.status().as_u16(), 422);
+    let body: serde_json::Value = verify.json().await.unwrap();
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["main_turns_consumed"], 1);
+    assert_eq!(body["unexpected_requests"], 1);
+    assert!(
+        body["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("unexpected request"),
+        "{body:#}"
+    );
+
+    handle.shutdown().await;
+}

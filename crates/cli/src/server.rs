@@ -146,6 +146,7 @@ async fn route_request(
                     "main_turns_consumed": summary.main_turns_consumed,
                     "total_turns_defined": summary.total_turns_defined,
                     "side_requests_handled": summary.side_requests_handled,
+                    "unexpected_requests": summary.unexpected_requests,
                     "problems": problems
                 }),
             )
@@ -217,27 +218,20 @@ async fn handle_protocol_request(
         guard.handle_request(protocol, &headers, &body)
     };
 
-    match outcome {
-        Ok(out) => match out.wire {
-            WireResponse::Json {
-                status,
-                headers: extra_headers,
-                body,
-            } => {
-                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-                json_response(code, &extra_headers, &body)
-            }
-            WireResponse::Sse {
-                status,
-                frames,
-                chaos,
-            } => sse_response(status, frames, chaos),
-        },
-        Err(err) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &[],
-            &json!({ "error": err.to_string() }),
-        ),
+    match outcome.wire {
+        WireResponse::Json {
+            status,
+            headers: extra_headers,
+            body,
+        } => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            json_response(code, &extra_headers, &body)
+        }
+        WireResponse::Sse {
+            status,
+            frames,
+            chaos,
+        } => sse_response(status, frames, chaos),
     }
 }
 

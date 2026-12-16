@@ -26,6 +26,13 @@ pub struct NormalizedRequest {
     pub tool_names: Vec<String>,
     pub last_user_text: Option<String>,
     pub last_tool_result: Option<NormalizedToolResult>,
+    /// Text of everything the harness appended after the model's last output: tool results,
+    /// user text, and `system` / `developer` messages. Hook output lands here (for example
+    /// `additionalContext` or Stop hook feedback), whichever role the harness puts it in.
+    ///
+    /// Not serialized: it can contain vendor prompts, so it never reaches transcripts.
+    #[serde(skip)]
+    pub new_input_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +98,7 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         Protocol::OpenAiResponses => extract_openai_responses_signals(body),
         Protocol::OpenAiChat => extract_openai_chat_signals(body),
     };
+    let new_input_text = extract_new_input_text(protocol, body);
 
     NormalizedRequest {
         protocol,
@@ -100,6 +108,75 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         tool_names,
         last_user_text,
         last_tool_result,
+        new_input_text,
+    }
+}
+
+/// Collects the text of all input items after the last model output item.
+fn extract_new_input_text(protocol: Protocol, body: &Value) -> String {
+    let (items, is_model_output): (&[Value], fn(&Value) -> bool) = match protocol {
+        Protocol::AnthropicMessages | Protocol::OpenAiChat => (
+            body.get("messages")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            |msg| msg.get("role").and_then(Value::as_str) == Some("assistant"),
+        ),
+        Protocol::OpenAiResponses => match body.get("input") {
+            Some(Value::String(s)) => return s.clone(),
+            Some(Value::Array(items)) => (items.as_slice(), is_responses_model_output),
+            _ => return String::new(),
+        },
+    };
+
+    let start = items
+        .iter()
+        .rposition(is_model_output)
+        .map_or(0, |idx| idx + 1);
+
+    items[start..]
+        .iter()
+        .map(|item| match protocol {
+            Protocol::AnthropicMessages => anthropic_message_text(item),
+            Protocol::OpenAiChat => flatten_content_value(item.get("content")),
+            Protocol::OpenAiResponses => match item.get("output") {
+                Some(output) => flatten_content_value(Some(output)),
+                None => flatten_content_value(item.get("content")),
+            },
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Responses API items produced by the model: assistant messages, reasoning, and every
+/// `*_call` item (`function_call`, `custom_tool_call`, `local_shell_call`, ...).
+fn is_responses_model_output(item: &Value) -> bool {
+    if item.get("role").and_then(Value::as_str) == Some("assistant") {
+        return true;
+    }
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t == "reasoning" || t.ends_with("_call"))
+}
+
+fn anthropic_message_text(msg: &Value) -> String {
+    match msg.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("tool_result") => flatten_content_value(block.get("content")),
+                _ => block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -805,4 +882,104 @@ fn split_utf8_chunks(s: &str, max_chars: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_new_input_includes_system_messages_after_last_assistant_turn() {
+        // Shape sent by Claude Code: PostToolUse `additionalContext` arrives as a `system`
+        // message after the tool_result.
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "read a.txt" },
+                { "role": "system", "content": [{ "type": "text", "text": "env info" }] },
+                { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "toolu_1", "name": "Read", "input": {} }
+                ]},
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "x=1" }
+                ]},
+                { "role": "system", "content": [
+                    { "type": "text", "text": "PostToolUse:Read hook additional context: CTX-1" }
+                ]}
+            ]
+        });
+        let req = normalize_request(Protocol::AnthropicMessages, &body);
+        assert_eq!(
+            req.new_input_text,
+            "x=1\nPostToolUse:Read hook additional context: CTX-1"
+        );
+    }
+
+    #[test]
+    fn anthropic_new_input_without_assistant_turn_covers_all_messages() {
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "first" },
+                { "role": "user", "content": [{ "type": "text", "text": "second" }] }
+            ]
+        });
+        let req = normalize_request(Protocol::AnthropicMessages, &body);
+        assert_eq!(req.new_input_text, "first\nsecond");
+    }
+
+    #[test]
+    fn responses_new_input_starts_after_last_model_item() {
+        // Shape sent by Codex CLI: PostToolUse `additionalContext` arrives as a `developer`
+        // message between the function_call and its output.
+        let body = json!({
+            "input": [
+                { "type": "message", "role": "user",
+                  "content": [{ "type": "input_text", "text": "show a.txt" }] },
+                { "type": "function_call", "name": "exec_command", "call_id": "call_1",
+                  "arguments": "{}" },
+                { "type": "message", "role": "developer",
+                  "content": [{ "type": "input_text", "text": "CTX-1" }] },
+                { "type": "function_call_output", "call_id": "call_1", "output": "x=1" }
+            ]
+        });
+        let req = normalize_request(Protocol::OpenAiResponses, &body);
+        assert_eq!(req.new_input_text, "CTX-1\nx=1");
+    }
+
+    #[test]
+    fn responses_new_input_after_assistant_message() {
+        let body = json!({
+            "input": [
+                { "type": "message", "role": "user",
+                  "content": [{ "type": "input_text", "text": "show a.txt" }] },
+                { "type": "message", "role": "assistant",
+                  "content": [{ "type": "output_text", "text": "done" }] },
+                { "type": "message", "role": "user",
+                  "content": [{ "type": "input_text", "text": "<hook_prompt>STOP-1</hook_prompt>" }] }
+            ]
+        });
+        let req = normalize_request(Protocol::OpenAiResponses, &body);
+        assert_eq!(req.new_input_text, "<hook_prompt>STOP-1</hook_prompt>");
+    }
+
+    #[test]
+    fn chat_new_input_after_last_assistant_message() {
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "hi" },
+                { "role": "assistant", "content": null, "tool_calls": [] },
+                { "role": "tool", "tool_call_id": "call_1", "content": "result" },
+                { "role": "system", "content": "hook note" }
+            ]
+        });
+        let req = normalize_request(Protocol::OpenAiChat, &body);
+        assert_eq!(req.new_input_text, "result\nhook note");
+    }
+
+    #[test]
+    fn new_input_text_is_not_serialized() {
+        let body = json!({ "messages": [{ "role": "user", "content": "secret prompt" }] });
+        let req = normalize_request(Protocol::AnthropicMessages, &body);
+        let value = serde_json::to_value(&req).unwrap();
+        assert!(value.get("new_input_text").is_none());
+    }
 }
