@@ -215,21 +215,21 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
     };
 
     let status = tokio::select! {
-        res = child.wait() => match res {
-            Ok(status) => Some(status),
+        res = child.wait() => wait_result(program, res),
+        sig = tokio::signal::ctrl_c() => match sig {
+            Ok(()) => {
+                // In a terminal the child gets the same SIGINT. Give it time to clean up.
+                if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_err() {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                handle.shutdown().await;
+                return ExitCode::from(EXIT_INTERRUPTED);
+            }
             Err(err) => {
-                eprintln!("error: failed to wait for {program}: {err}");
-                None
+                eprintln!("warning: ctrl-c listener failed: {err}");
+                wait_result(program, child.wait().await)
             }
-        },
-        _ = tokio::signal::ctrl_c() => {
-            // In a terminal the child gets the same SIGINT. Give it time to clean up.
-            if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_err() {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-            handle.shutdown().await;
-            return ExitCode::from(EXIT_INTERRUPTED);
         }
     };
 
@@ -257,6 +257,16 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
     }
 
     ExitCode::SUCCESS
+}
+
+fn wait_result(program: &str, res: std::io::Result<ExitStatus>) -> Option<ExitStatus> {
+    match res {
+        Ok(status) => Some(status),
+        Err(err) => {
+            eprintln!("error: failed to wait for {program}: {err}");
+            None
+        }
+    }
 }
 
 /// Maps the child status to our exit code. A child killed by signal N gives 128 + N, like a shell.
