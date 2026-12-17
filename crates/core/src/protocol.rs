@@ -39,6 +39,9 @@ pub struct NormalizedRequest {
     pub has_tools: bool,
     pub tool_names: Vec<String>,
     pub last_user_text: Option<String>,
+    /// Text of the first user message in the conversation. A subagent's conversation starts
+    /// with the prompt the main agent wrote for it.
+    pub first_user_text: Option<String>,
     pub last_tool_result: Option<NormalizedToolResult>,
     /// Text of everything the harness appended after the model's last output: tool results,
     /// user text and `system` / `developer` messages. Hook output lands here (for example
@@ -72,6 +75,10 @@ impl fmt::Debug for NormalizedRequest {
             .field(
                 "last_user_text_chars",
                 &self.last_user_text.as_deref().map(char_count),
+            )
+            .field(
+                "first_user_text_chars",
+                &self.first_user_text.as_deref().map(char_count),
             )
             .field("last_tool_result", &self.last_tool_result)
             .field("new_input_text_chars", &char_count(&self.new_input_text))
@@ -210,6 +217,7 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         Protocol::GeminiGenerateContent => extract_gemini_signals(body),
     };
     let (new_input_text, new_input_parts) = extract_new_input(protocol, body);
+    let first_user_text = extract_first_user_text(protocol, body);
 
     NormalizedRequest {
         protocol,
@@ -218,10 +226,53 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         has_tools,
         tool_names,
         last_user_text,
+        first_user_text,
         last_tool_result,
         new_input_text,
         new_input_parts,
     }
+}
+
+/// Text of the first user message, without tool results.
+fn extract_first_user_text(protocol: Protocol, body: &Value) -> Option<String> {
+    let is_user = |item: &&Value| item.get("role").and_then(Value::as_str) == Some("user");
+    let text = match protocol {
+        Protocol::AnthropicMessages => {
+            let msg = body.get("messages")?.as_array()?.iter().find(is_user)?;
+            anthropic_message_parts(msg, InputKind::User)
+                .into_iter()
+                .filter(|(kind, _)| *kind == InputKind::User)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        Protocol::OpenAiChat => {
+            let msg = body.get("messages")?.as_array()?.iter().find(is_user)?;
+            flatten_content_value(msg.get("content"))
+        }
+        Protocol::OpenAiResponses => match body.get("input")? {
+            Value::String(s) => s.clone(),
+            Value::Array(items) => {
+                flatten_content_value(items.iter().find(is_user)?.get("content"))
+            }
+            _ => return None,
+        },
+        Protocol::GeminiGenerateContent => {
+            let content = body.get("contents")?.as_array()?.iter().find(|c| {
+                matches!(c.get("role").and_then(Value::as_str), None | Some("user"))
+                    && c.get("parts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| parts.iter().any(|p| p.get("text").is_some()))
+            })?;
+            gemini_content_parts(content)
+                .into_iter()
+                .filter(|(kind, _)| *kind == InputKind::User)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 /// Collects the text of all input items after the last model output item. Also returns the
@@ -1577,5 +1628,35 @@ mod tests {
                 chars: 2
             }]
         );
+    }
+
+    #[test]
+    fn first_user_text_skips_tool_results_in_every_protocol() {
+        let responses = json!({ "input": [
+            { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "dev" }] },
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "SUBTASK-1 go" }] },
+            { "type": "function_call_output", "call_id": "c", "output": "x" }
+        ]});
+        let chat = json!({ "messages": [
+            { "role": "system", "content": "sys" },
+            { "role": "user", "content": "SUBTASK-1 go" },
+            { "role": "tool", "tool_call_id": "c", "content": "x" }
+        ]});
+        let gemini = json!({ "contents": [
+            { "role": "user", "parts": [{ "text": "SUBTASK-1 go" }] },
+            { "role": "user", "parts": [{ "functionResponse": { "name": "x", "response": {} } }] }
+        ]});
+        for (protocol, body) in [
+            (Protocol::OpenAiResponses, responses),
+            (Protocol::OpenAiChat, chat),
+            (Protocol::GeminiGenerateContent, gemini),
+        ] {
+            let req = normalize_request(protocol, &body);
+            assert_eq!(
+                req.first_user_text.as_deref(),
+                Some("SUBTASK-1 go"),
+                "{protocol:?}"
+            );
+        }
     }
 }

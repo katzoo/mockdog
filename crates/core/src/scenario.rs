@@ -47,11 +47,26 @@ fn default_side_reply() -> Option<String> {
 #[serde(deny_unknown_fields)]
 pub struct Turn {
     pub id: String,
+    /// Which requests this turn takes. Without it, the turn takes the next request that no
+    /// `when` turn takes, in scenario order.
+    #[serde(default)]
+    pub when: Option<TurnMatch>,
     #[serde(default)]
     pub expect: Option<TurnExpect>,
     pub reply: TurnReply,
     #[serde(default)]
     pub chaos: Option<ChaosConfig>,
+}
+
+/// Request features a `when` turn waits for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TurnMatch {
+    /// The first user message of the conversation contains this text. A subagent's
+    /// conversation starts with the prompt the main agent wrote for it.
+    #[serde(default)]
+    pub first_user_contains: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -132,6 +147,8 @@ pub enum ValidationError {
     DuplicateTurnId(String),
     #[error("turn '{0}' reply must contain non-empty text or at least one tool call")]
     EmptyReply(String),
+    #[error("turn '{0}' has a `when` table without a non-empty condition")]
+    EmptyWhen(String),
     #[error("turn '{0}' has a tool call with empty id or name")]
     InvalidToolCall(String),
     #[error("turn '{0}' has duplicate tool call id '{1}'")]
@@ -174,6 +191,14 @@ pub fn validate_scenario(scenario: &Scenario) -> Result<(), Vec<ValidationError>
 
         if turn.reply.text.is_empty() && turn.reply.tool_calls.is_empty() {
             errors.push(ValidationError::EmptyReply(turn.id.clone()));
+        }
+        if let Some(when) = &turn.when
+            && when
+                .first_user_contains
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            errors.push(ValidationError::EmptyWhen(turn.id.clone()));
         }
 
         let mut seen_tool_ids = HashSet::new();
@@ -245,6 +270,7 @@ text = "Done."
             name: None,
             side_requests: SideRequestPolicy::default(),
             turns: vec![Turn {
+                when: None,
                 id: "dup".into(),
                 expect: None,
                 reply: TurnReply::default(),
@@ -297,5 +323,13 @@ text = "Done."
                 .to_string();
             assert!(err.contains(field), "error for `{field}`: {err}");
         }
+    }
+
+    #[test]
+    fn when_without_a_condition_is_invalid() {
+        let raw = "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.when]\n[turns.reply]\ntext = \"ok\"\n";
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let errs = validate_scenario(&scenario).unwrap_err();
+        assert!(errs.contains(&ValidationError::EmptyWhen("t1".into())));
     }
 }

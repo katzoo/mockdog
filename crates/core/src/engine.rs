@@ -2,7 +2,7 @@ use crate::protocol::{
     InputPart, NormalizedRequest, Protocol, WireResponse, describe_input_parts, encode_error,
     encode_reply, normalize_request,
 };
-use crate::scenario::{ChaosConfig, Scenario, TurnExpect, TurnReply};
+use crate::scenario::{ChaosConfig, Scenario, TurnExpect, TurnMatch, TurnReply};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -93,7 +93,8 @@ pub struct EngineOutcome {
 
 pub struct ScenarioEngine {
     scenario: Scenario,
-    next_turn_idx: usize,
+    /// Which scripted turns a request has used.
+    consumed: Vec<bool>,
     seq: usize,
     side_requests_handled: usize,
     unexpected_requests: usize,
@@ -103,9 +104,10 @@ pub struct ScenarioEngine {
 
 impl ScenarioEngine {
     pub fn new(scenario: Scenario) -> Self {
+        let consumed = vec![false; scenario.turns.len()];
         Self {
+            consumed,
             scenario,
-            next_turn_idx: 0,
             seq: 0,
             side_requests_handled: 0,
             unexpected_requests: 0,
@@ -158,10 +160,11 @@ impl ScenarioEngine {
         // A request after the last scripted turn is a failure (for example a Stop hook that
         // blocked when it should not). Record it and end the turn with plain text, so the
         // harness stops instead of retrying a 5xx.
-        if self.next_turn_idx >= self.scenario.turns.len() {
+        let Some(turn_idx) = self.select_turn(&normalized) else {
             self.unexpected_requests += 1;
+            let used = self.consumed.iter().filter(|c| **c).count();
             let failure = format!(
-                "unexpected request: all {} scripted turn(s) were already used",
+                "unexpected request: no unused turn takes it ({used} of {} scripted turn(s) used)",
                 self.scenario.turns.len()
             );
             let reply = TurnReply {
@@ -186,9 +189,8 @@ impl ScenarioEngine {
                 is_unexpected: true,
                 expectation_failures: vec![failure],
             };
-        }
+        };
 
-        let turn_idx = self.next_turn_idx;
         let turn = self.scenario.turns[turn_idx].clone();
 
         // Optional fail_once chaos injection: fails first attempt without consuming the turn.
@@ -222,7 +224,7 @@ impl ScenarioEngine {
             .map(|exp| check_expectations(exp, &normalized))
             .unwrap_or_default();
 
-        self.next_turn_idx += 1;
+        self.consumed[turn_idx] = true;
         let chaos = turn.chaos.unwrap_or_default();
         let wire = encode_reply(&normalized, &turn.reply, self.seq, chaos);
 
@@ -254,12 +256,32 @@ impl ScenarioEngine {
         TranscriptSummary {
             scenario_name: self.scenario.name.clone(),
             total_turns_defined: self.scenario.turns.len(),
-            main_turns_consumed: self.next_turn_idx,
+            main_turns_consumed: self.consumed.iter().filter(|c| **c).count(),
             side_requests_handled: self.side_requests_handled,
             unexpected_requests: self.unexpected_requests,
             all_expectations_passed,
             records: self.records.clone(),
         }
+    }
+
+    /// The first unused `when` turn that matches the request, else the first unused turn
+    /// without `when`.
+    fn select_turn(&self, req: &NormalizedRequest) -> Option<usize> {
+        let unused = |idx: &usize| !self.consumed[*idx];
+        let turns = &self.scenario.turns;
+        (0..turns.len())
+            .filter(unused)
+            .find(|idx| {
+                turns[*idx]
+                    .when
+                    .as_ref()
+                    .is_some_and(|w| when_matches(w, req))
+            })
+            .or_else(|| {
+                (0..turns.len())
+                    .filter(unused)
+                    .find(|idx| turns[*idx].when.is_none())
+            })
     }
 
     fn scenario_expects_tools(&self) -> bool {
@@ -342,6 +364,14 @@ fn check_expectations(expect: &TurnExpect, req: &NormalizedRequest) -> Vec<Strin
     }
 
     failures
+}
+
+fn when_matches(when: &TurnMatch, req: &NormalizedRequest) -> bool {
+    when.first_user_contains.as_deref().is_none_or(|needle| {
+        req.first_user_text
+            .as_deref()
+            .is_some_and(|text| text.contains(needle))
+    })
 }
 
 /// Failure messages never quote request text, only its length.
@@ -785,5 +815,97 @@ name = "Bash"
                 "{protocol:?} transcript leaks request text: {transcript}"
             );
         }
+    }
+
+    /// A subagent's requests start with the prompt the main agent gave it. Turns with
+    /// `when.first_user_contains` take those requests, wherever they arrive. The other turns
+    /// keep their order for the main conversation.
+    #[test]
+    fn turns_with_when_take_matching_requests_out_of_order() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "main-delegates"
+[[turns.reply.tool_calls]]
+id = "toolu_task"
+name = "Task"
+input = { prompt = "SUBTASK-1: count files" }
+
+[[turns]]
+id = "sub-answers"
+[turns.when]
+first_user_contains = "SUBTASK-1"
+[turns.reply]
+text = "There are 3 files."
+
+[[turns]]
+id = "main-finishes"
+[turns.expect]
+last_tool_result_contains = "3 files"
+[turns.reply]
+text = "Done."
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let headers = BTreeMap::new();
+        let tools = json!([{ "name": "Task", "input_schema": {} }]);
+        let main_first = json!({ "model": "m", "tools": tools,
+            "messages": [{ "role": "user", "content": "do the task" }] });
+        let sub = json!({ "model": "m", "tools": tools,
+            "messages": [{ "role": "user", "content": "SUBTASK-1: count files" }] });
+        let main_second = json!({ "model": "m", "tools": tools, "messages": [
+            { "role": "user", "content": "do the task" },
+            { "role": "assistant", "content": [
+                { "type": "tool_use", "id": "toolu_task", "name": "Task", "input": {} }
+            ]},
+            { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_task", "content": "There are 3 files." }
+            ]}
+        ]});
+
+        let out1 = engine.handle_request(Protocol::AnthropicMessages, &headers, &main_first);
+        assert_eq!(out1.turn_id.as_deref(), Some("main-delegates"));
+        let out2 = engine.handle_request(Protocol::AnthropicMessages, &headers, &sub);
+        assert_eq!(out2.turn_id.as_deref(), Some("sub-answers"));
+        let out3 = engine.handle_request(Protocol::AnthropicMessages, &headers, &main_second);
+        assert_eq!(out3.turn_id.as_deref(), Some("main-finishes"));
+        assert!(
+            out3.expectation_failures.is_empty(),
+            "{:?}",
+            out3.expectation_failures
+        );
+
+        let summary = engine.summary();
+        assert_eq!(summary.main_turns_consumed, 3);
+        assert_eq!(summary.unexpected_requests, 0);
+    }
+
+    /// A main request never takes a `when` turn, even when that turn comes first in the file.
+    #[test]
+    fn requests_that_match_no_when_turn_skip_it() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "sub"
+[turns.when]
+first_user_contains = "SUBTASK-1"
+[turns.reply]
+text = "sub"
+
+[[turns]]
+id = "main"
+[turns.reply]
+text = "main"
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let req = json!({ "model": "m", "messages": [{ "role": "user", "content": "hello" }] });
+        let out = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert_eq!(out.turn_id.as_deref(), Some("main"));
+        let again = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert!(
+            again.is_unexpected,
+            "the `when` turn must not take a main request"
+        );
     }
 }

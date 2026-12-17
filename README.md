@@ -201,6 +201,35 @@ More examples are in `examples/`.
 
 An unknown field is an error. A typo such as `new_input_contian` fails `mockdog validate` instead of turning the check off without a word.
 
+### Subagents
+
+A subagent sends its own requests while the main conversation waits, so its turns cannot take their place in the list. A turn with `[turns.when]` takes the first request that matches it, wherever that request arrives. The other turns keep their order for the main conversation:
+
+```toml
+[[turns]]
+id = "main-delegates"
+[[turns.reply.tool_calls]]
+id = "call_1"
+name = "Agent"                                   # Claude Code's subagent tool
+input = { description = "count", prompt = "SUBTASK-1: count files", run_in_background = false }
+
+[[turns]]
+id = "subagent-answers"
+[turns.when]
+first_user_contains = "SUBTASK-1"                # the subagent's conversation starts with its prompt
+[turns.reply]
+text = "There are 3 files."
+
+[[turns]]
+id = "main-finishes"
+[turns.expect]
+last_tool_result_contains = "3 files"
+[turns.reply]
+text = "Done."
+```
+
+In Claude Code, pass `run_in_background = false`. By default the subagent runs in the background and its result arrives later as a separate message.
+
 ### Side requests
 
 Coding CLIs also send background requests with no tools, for example to generate a session title. When the scenario has tool calls, `mockdog` answers these with `reply_when_no_tools` (default `"ok"`) and does not use a scripted turn for them. In a scenario without tool calls, `mockdog` cannot tell these requests from the main one. Turn them off in the CLI instead (OpenCode `--title`, Gemini CLI `-m`).
@@ -253,7 +282,7 @@ A plugin can also run shell hooks written for Claude Code. `crates/cli/tests/fix
 
 ## Requests after the last turn
 
-If the CLI sends a main request after every scripted turn was used, `mockdog` records it as a failure (`unexpected_requests` in `/__mockdog/verify`). It still answers with a plain text reply that ends the turn, so the CLI stops cleanly instead of retrying a `5xx`.
+If the CLI sends a main request that no unused turn takes (every turn without `when` was used and no `when` turn matches), `mockdog` records it as a failure (`unexpected_requests` in `/__mockdog/verify`). It still answers with a plain text reply that ends the turn, so the CLI stops cleanly instead of retrying a `5xx`.
 
 This is how you check that a Stop hook did *not* block: script only the turns you expect. Any extra turn makes the scenario fail.
 
@@ -322,8 +351,10 @@ The same hook, described once, runs in every CLI that supports it (`crates/cli/t
 | Guard on the path of a written file (`guard_write_path`) | yes | no (15) | yes | yes | yes | yes |
 | Guard on the new text of a file edit (`guard_edit_content`) | yes | no (16) | yes | not tested (17) | yes | yes |
 | Read, then edit a file. The post-tool hook gets the edit (`edit_applies_and_post_hook_sees_it`) | yes | no (18) | yes | not tested (19) | yes | yes |
-| Pre-tool hook input names the tool and its input (`pre_tool_payload_fields`) | yes | yes | yes | differs (20) | differs (21) | yes |
-| Session end hook runs (`session_end_runs`) | yes | yes | yes | no (22) | no (23) | no (24) |
+| Add context for a subagent when it starts (`subagent_start_context`) | yes | not tested (20) | not tested (21) | not tested (22) | not tested (23) | no (24) |
+| Subagent stop hook runs and names the agent type (`subagent_stop_payload`) | yes | not tested (25) | not tested (26) | not tested (27) | not tested (28) | no (29) |
+| Pre-tool hook input names the tool and its input (`pre_tool_payload_fields`) | yes | yes | yes | differs (30) | differs (31) | yes |
+| Session end hook runs (`session_end_runs`) | yes | yes | yes | no (32) | no (33) | no (34) |
 
 1. `exit 2` counts as a hook failure. The command runs and the stderr does not reach the model.
 2. plugins have no exit codes. They throw instead (see `block_shell_native`).
@@ -344,11 +375,21 @@ The same hook, described once, runs in every CLI that supports it (`crates/cli/t
 17. `edit_file` takes a list of edits.
 18. files change through `apply_patch` or the shell.
 19. `edit_file` takes a list of edits.
-20. camelCase fields: `hookEventName`, `toolCall.name`, `toolCall.args`.
-21. plugins get a JS event (`event.tool`, `event.input`), not JSON on stdin.
-22. no session end hook.
-23. OpenCode has no session end hook.
-24. OpenCode has no session end hook.
+20. subagent delegation is not covered here yet.
+21. subagent delegation is not covered here yet.
+22. subagent delegation is not covered here yet.
+23. subagent delegation is not covered here yet.
+24. the bridge maps no subagent events.
+25. subagent delegation is not covered here yet.
+26. subagent delegation is not covered here yet.
+27. subagent delegation is not covered here yet.
+28. subagent delegation is not covered here yet.
+29. the bridge maps no subagent events.
+30. camelCase fields: `hookEventName`, `toolCall.name`, `toolCall.args`.
+31. plugins get a JS event (`event.tool`, `event.input`), not JSON on stdin.
+32. no session end hook.
+33. OpenCode has no session end hook.
+34. OpenCode has no session end hook.
 <!-- conformance-matrix:end -->
 
 ## Running the end-to-end tests

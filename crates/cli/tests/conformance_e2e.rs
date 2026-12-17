@@ -10,7 +10,7 @@ mod conformance;
 use common::{Run, Sandbox};
 use conformance::{
     Case, Cell, Event, Harness, Hook, OpenCodeProtocol, Plan, RunSpec, ToolKind, payload_log,
-    render_matrix, run_case, text_scenario, tool_scenario, two_tool_scenario,
+    render_matrix, run_case, subagent_scenario, text_scenario, tool_scenario, two_tool_scenario,
 };
 use serde_json::Value;
 use std::fs;
@@ -529,6 +529,69 @@ const EDIT_APPLIES_POST_HOOK: Case = Case {
 };
 
 // ---------------------------------------------------------------------------------------
+// Subagents
+
+const SUBTASK: &str = "SUBTASK-MARKER: say done";
+
+fn subagent_not_covered(h: Harness) -> Plan {
+    match h {
+        Harness::OpenCodeBridge => Plan::skip(Cell::No("the bridge maps no subagent events.")),
+        _ => Plan::skip(Cell::NotTested(
+            "subagent delegation is not covered here yet.",
+        )),
+    }
+}
+
+const SUBAGENT_START_CONTEXT: Case = Case {
+    id: "subagent_start_context",
+    title: "Add context for a subagent when it starts",
+    plan: |h| match h.delegate(SUBTASK) {
+        None => subagent_not_covered(h),
+        Some((tool, input)) => yes(spec(
+            vec![Hook::ContextOnSubagentStart {
+                text: "SUBAGENT-CONTEXT-MARKER",
+            }],
+            no_setup,
+            move |_| {
+                subagent_scenario(
+                    tool,
+                    &input,
+                    "SUBTASK-MARKER",
+                    "new_input_contains = \"SUBAGENT-CONTEXT-MARKER\"",
+                )
+            },
+            no_check,
+        )),
+    },
+    extra: &[],
+};
+
+const SUBAGENT_STOP_PAYLOAD: Case = Case {
+    id: "subagent_stop_payload",
+    title: "Subagent stop hook runs and names the agent type",
+    plan: |h| match h.delegate(SUBTASK) {
+        None => subagent_not_covered(h),
+        Some((tool, input)) => yes(spec(
+            vec![Hook::LogPayload {
+                event: Event::SubagentStop,
+                tool: None,
+            }],
+            no_setup,
+            move |_| subagent_scenario(tool, &input, "SUBTASK-MARKER", ""),
+            |sandbox, _| {
+                let payload = payload_lines(sandbox, Event::SubagentStop);
+                let first = payload.first().expect("one subagent stop payload");
+                assert!(
+                    first["agent_type"].as_str().is_some_and(|t| !t.is_empty()),
+                    "agent_type in {first}"
+                );
+            },
+        )),
+    },
+    extra: &[],
+};
+
+// ---------------------------------------------------------------------------------------
 // Observe-only hooks
 
 const PAYLOAD_PRE_TOOL: Case = Case {
@@ -628,6 +691,8 @@ const CASES: &[&Case] = &[
     &GUARD_WRITE_PATH,
     &GUARD_EDIT_CONTENT,
     &EDIT_APPLIES_POST_HOOK,
+    &SUBAGENT_START_CONTEXT,
+    &SUBAGENT_STOP_PAYLOAD,
     &PAYLOAD_PRE_TOOL,
     &SESSION_END_RUNS,
 ];
@@ -658,6 +723,8 @@ case_tests! {
     guard_write_path => GUARD_WRITE_PATH,
     guard_edit_content => GUARD_EDIT_CONTENT,
     edit_applies_and_post_hook_sees_it => EDIT_APPLIES_POST_HOOK,
+    subagent_start_context => SUBAGENT_START_CONTEXT,
+    subagent_stop_payload => SUBAGENT_STOP_PAYLOAD,
     pre_tool_payload_fields => PAYLOAD_PRE_TOOL,
     session_end_runs => SESSION_END_RUNS,
 }

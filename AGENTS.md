@@ -36,7 +36,8 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 - OpenCode 2 is `@opencode/cli` (`opencode-ai` is OpenCode 1). Its hooks are JS/TS plugins, not shell commands. Tests run `opencode run --standalone --title ...`: without `--standalone` it uses a background service, without `--title` it sends a title request that eats a turn in text-only scenarios.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off.
-- A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
+- Turns with `[turns.when]` take the first request that matches (today: `first_user_contains`), wherever it arrives. Turns without it keep their order. This is how subagent requests get their own turns.
+- A request that no unused turn takes is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
 - `NormalizedRequest` holds request text. It has no `Serialize` and its `Debug` prints lengths only, both on purpose. The transcript uses `RequestFacts`, an allowlist. A new protocol field never reaches it unless someone adds it there.
 
 ## Rules

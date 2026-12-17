@@ -136,6 +136,22 @@ impl Harness {
         }
     }
 
+    /// Tool that hands a task to a subagent in the foreground, and its TOML input, when the
+    /// suite covers it for this harness.
+    pub fn delegate(self, prompt: &str) -> Option<(&'static str, String)> {
+        match self {
+            // `run_in_background = false`: by default the subagent runs in the background and
+            // its result comes later as a separate notification.
+            Harness::ClaudeCode => Some((
+                "Agent",
+                format!(
+                    "description = \"delegate\"\nprompt = {prompt:?}\nrun_in_background = false"
+                ),
+            )),
+            _ => None,
+        }
+    }
+
     /// Read tool name and its TOML input, when the harness has one.
     pub fn read_file(self, path: &str) -> Option<(&'static str, String)> {
         let p = format!("{path:?}");
@@ -158,6 +174,8 @@ pub enum Event {
     PromptSubmit,
     SessionStart,
     SessionEnd,
+    SubagentStart,
+    SubagentStop,
 }
 
 /// Which tool a tool hook watches.
@@ -197,6 +215,8 @@ pub enum Hook {
     ContextOnPrompt { text: &'static str },
     /// When the session starts: add `text` for the model.
     ContextOnSessionStart { text: &'static str },
+    /// When a subagent starts: add `text` for the subagent's model.
+    ContextOnSubagentStart { text: &'static str },
     /// Before a file write: block when the path ends with `suffix`.
     GuardWritePath {
         suffix: &'static str,
@@ -226,7 +246,8 @@ impl Hook {
             Hook::ContextAfterShell { text }
             | Hook::ReplaceShellOutput { text }
             | Hook::ContextOnPrompt { text }
-            | Hook::ContextOnSessionStart { text } => vec![text],
+            | Hook::ContextOnSessionStart { text }
+            | Hook::ContextOnSubagentStart { text } => vec![text],
             Hook::RewriteShell { .. } | Hook::PassStop | Hook::LogPayload { .. } => vec![],
         }
     }
@@ -292,6 +313,14 @@ pub fn tool_scenario(tool: &str, input_toml: &str, expect: &str) -> String {
 pub fn text_scenario(expect: &str) -> String {
     format!(
         "spec_version = 1\n\n[[turns]]\nid = \"answer\"\n[turns.expect]\n{expect}\n[turns.reply]\ntext = \"Finished.\"\n"
+    )
+}
+
+/// The main agent hands `prompt` to a subagent. The subagent's first request carries
+/// `prompt`, so a `when` turn takes it wherever it arrives. Then the main agent finishes.
+pub fn subagent_scenario(tool: &str, input_toml: &str, marker: &str, sub_expect: &str) -> String {
+    format!(
+        "spec_version = 1\n\n[[turns]]\nid = \"main-delegates\"\n[[turns.reply.tool_calls]]\nid = \"call_1\"\nname = \"{tool}\"\n[turns.reply.tool_calls.input]\n{input_toml}\n\n[[turns]]\nid = \"subagent-answers\"\n[turns.when]\nfirst_user_contains = {marker:?}\n[turns.expect]\n{sub_expect}\n[turns.reply]\ntext = \"SUBAGENT-RESULT\"\n\n[[turns]]\nid = \"main-finishes\"\n[turns.expect]\nlast_tool_use_id = \"call_1\"\nlast_tool_result_contains = \"SUBAGENT-RESULT\"\n[turns.reply]\ntext = \"Done.\"\n"
     )
 }
 
@@ -501,6 +530,16 @@ fn script_hook(
                 format!("cat > /dev/null\n{}", print_json(&out)),
             )
         }
+        Hook::ContextOnSubagentStart { text } => (
+            Event::SubagentStart,
+            None,
+            format!(
+                "cat > /dev/null\n{}",
+                print_json(&json!({ "hookSpecificOutput": {
+                    "hookEventName": "SubagentStart", "additionalContext": text
+                }}))
+            ),
+        ),
         Hook::GuardWritePath { suffix, reason } => (
             Event::PreTool,
             Some(ToolKind::Write),
@@ -545,6 +584,8 @@ fn event_name(dialect: Dialect, event: Event) -> &'static str {
         (_, Event::PromptSubmit) => "UserPromptSubmit",
         (_, Event::SessionStart) => "SessionStart",
         (_, Event::SessionEnd) => "SessionEnd",
+        (_, Event::SubagentStart) => "SubagentStart",
+        (_, Event::SubagentStop) => "SubagentStop",
     }
 }
 
