@@ -239,7 +239,7 @@ Each key in `[turns.expect]` is optional. A failed check is stored on the turn a
 | a stop hook that blocks (Stop `exit 2` + stderr, AfterAgent `deny`, `agy` Stop `continue`) | new user message, `Stop hook feedback: ...` | new user message, `<hook_prompt ...>...</hook_prompt>` | new user message with the reason only | new user content with the reason |
 | any hook, `exit 1` + stderr | not sent to the model | not sent to the model | not sent to the model | not sent to the model (tested with `exit 2`, which is also a failure here) |
 
-`new_input_contains` matches the text and ignores the role, so one scenario works for every CLI.
+`new_input_contains` matches the text and ignores the role, so one scenario works for every CLI. Use `new_input_not_contains` to check that a hook stayed silent.
 
 OpenCode 2.6.1 hooks are plugins, so they have no exit codes. A plugin file is a plain object with `id` and `setup(ctx)`:
 
@@ -249,7 +249,7 @@ OpenCode 2.6.1 hooks are plugins, so they have no exit codes. A plugin file is a
 | `ctx.tool.hook("execute.after", ...)` that sets `event.result.content` | the new text instead of the tool output |
 | `ctx.session.hook("experimental.idle", ...)` with `ctx.session.synthetic(...)` | one more request, the text as a user message. The plugin must bound this loop itself |
 
-A plugin can also start a shell hook written for Claude Code: pass the tool call as JSON on stdin and throw the stderr when the hook exits 2. `opencode_plugin_runs_a_shell_hook_and_blocks_on_exit_2` tests this bridge. Use `new_input_not_contains` to check that a hook stayed silent.
+A plugin can also run shell hooks written for Claude Code. `crates/cli/tests/fixtures/opencode-claude-hooks-bridge.js` is a reference bridge: it reads `.claude/settings.json` and maps OpenCode tool names and input fields to Claude Code's (`shell` to `Bash`, `path` to `file_path`, `oldString` to `old_string`). It turns `exit 2`, `permissionDecision: deny`, `additionalContext` and Stop blocks into what OpenCode allows. `hook_bridge_e2e.rs` runs the same hooks and checks in Claude Code and in OpenCode with the bridge. It expects the same result in both.
 
 ## Requests after the last turn
 
@@ -335,6 +335,11 @@ The tests check this themselves. They stop before the CLI starts if they do not 
 | `opencode_plugin_runs_a_shell_hook_and_blocks_on_exit_2` | a plugin runs a Claude Code style shell hook and blocks on its `exit 2` (Chat Completions) |
 | `opencode_after_hook_replaces_tool_output` | `execute.after` replaces what the model sees (Responses) |
 | `opencode_idle_hook_adds_one_turn` | `experimental.idle` adds exactly one turn with the synthetic message (Anthropic Messages) |
+| `bridge_pre_tool_use_exit_2_blocks_in_both` | the same PreToolUse `exit 2` hook blocks `rm -rf` in Claude Code and in OpenCode with the bridge |
+| `bridge_pre_tool_use_json_deny_blocks_in_both` | the same `permissionDecision: deny` hook blocks in both |
+| `bridge_write_guard_sees_file_path_in_both` | a guard on `tool_input.file_path` stops a `.env` write in both (OpenCode's field is `path`) |
+| `bridge_post_tool_use_context_reaches_model_in_both` | PostToolUse `additionalContext` reaches the model in both, the tool output stays |
+| `bridge_stop_hook_adds_one_turn_in_both` | a Stop hook that blocks once adds exactly one turn in both |
 | `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
 | `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
 
