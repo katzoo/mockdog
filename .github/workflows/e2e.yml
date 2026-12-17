@@ -6,7 +6,21 @@ name: E2E
 on:
   push:
     branches: [main]
+    paths:
+      - Cargo.toml
+      - crates/**
+      - e2e/**
+      - scripts/e2e-docker.sh
+      - .github/workflows/e2e.yml
   pull_request:
+    paths:
+      - Cargo.toml
+      - crates/**
+      - e2e/**
+      - scripts/e2e-docker.sh
+      - .github/workflows/e2e.yml
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
