@@ -12,12 +12,14 @@ Then `mockdog` checks what the CLI sent back. For example, you can check that th
 
 | CLI | Protocol | Status |
 |---|---|---|
-| Claude Code | Anthropic Messages | tested end-to-end (5 tests, Claude Code 2.1.351) |
-| Codex CLI | OpenAI Responses | tested end-to-end (3 tests, Codex CLI 0.178.0) |
-| Gemini CLI | Gemini API | tested end-to-end (3 tests, Gemini CLI 0.74.0) |
-| Antigravity CLI (`agy`) | Gemini API | tested end-to-end (4 tests, Antigravity CLI 1.5.32) |
-| OpenCode 2 | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages | tested end-to-end (4 tests, OpenCode 2.6.1, one test per protocol plus a hook bridge) |
+| Claude Code | Anthropic Messages | tested end-to-end (Claude Code 2.1.351) |
+| Codex CLI | OpenAI Responses | tested end-to-end (Codex CLI 0.178.0) |
+| Gemini CLI | Gemini API | tested end-to-end (Gemini CLI 0.74.0) |
+| Antigravity CLI (`agy`) | Gemini API | tested end-to-end (Antigravity CLI 1.5.32) |
+| OpenCode 2 | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages | tested end-to-end (OpenCode 2.6.1, all three protocols and a hook bridge) |
 | Copilot CLI (BYOK) | Anthropic / OpenAI | should work through a custom provider URL, not tested yet |
+
+See [Hook conformance across CLIs](#hook-conformance-across-clis) for every case tested on each CLI.
 
 ## Quickstart
 
