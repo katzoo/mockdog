@@ -15,7 +15,7 @@ Then `mockdog` checks what the CLI sent back. For example, you can check that th
 | Claude Code | Anthropic Messages | tested end-to-end (5 tests, Claude Code 2.1.351) |
 | Codex CLI | OpenAI Responses | tested end-to-end (3 tests, Codex CLI 0.178.0) |
 | Gemini CLI | Gemini API | tested end-to-end (3 tests, Gemini CLI 0.74.0) |
-| Antigravity CLI (`agy`) | Gemini API | should work through `GOOGLE_GEMINI_BASE_URL`, not tested yet |
+| Antigravity CLI (`agy`) | Gemini API | tested end-to-end (4 tests, Antigravity CLI 1.5.32) |
 | OpenCode, Copilot CLI (BYOK) | Anthropic / OpenAI | should work through a custom provider URL, not tested yet |
 
 ## Quickstart
@@ -103,6 +103,28 @@ Notes:
 - Headless runs stop in a folder you have not trusted. `GEMINI_CLI_TRUST_WORKSPACE=true` skips that check, so use it only in a throwaway sandbox.
 - Hooks go in the same `settings.json` under `hooks` (`BeforeTool`, `AfterTool`, `AfterAgent` and others). Tool names differ from Claude Code, for example `run_shell_command` instead of `Bash`.
 
+### Antigravity CLI
+
+Antigravity CLI (`agy`) speaks the Gemini API too. It skips the Google sign-in when `modelProvider` is `gemini` and `GEMINI_API_KEY` is set:
+
+```json
+// $HOME/.gemini/antigravity-cli/settings.json
+{ "modelProvider": "gemini", "enableTelemetry": false }
+```
+
+```bash
+HOME="$DIR/home" \
+GEMINI_API_KEY="gemini-mock" \
+GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:<port>" \
+  agy -p "fix the bug" --dangerously-skip-permissions < /dev/null
+```
+
+Notes:
+- Use API key mode only. Never sign in with a Google account in tests.
+- Hooks go in `$HOME/.gemini/config/hooks.json` (or `.agents/hooks.json` in the repo) as named groups, for example `{"my-gate": {"PreToolUse": [{"matcher": "run_command", "hooks": [...]}]}}`.
+- A hook decides only through JSON on stdout with exit code 0, for example `{"decision": "deny", "reason": "..."}`. Any other exit code counts as a hook failure and the tool call goes ahead. A Claude Code hook that blocks with `exit 2` blocks nothing here.
+- The shell tool is `run_command`. Its required arguments are `CommandLine`, `toolSummary` and `WaitMsBeforeAsync`.
+
 ## Scenario
 
 A scenario is a TOML or JSON file with a list of turns. Each main request from the CLI uses the next turn.
@@ -174,12 +196,12 @@ Each key in `[turns.expect]` is optional. A failed check is stored on the turn a
 
 "New input" is everything after the model's last output in the request (an assistant message, a tool call or a Gemini `model` content): tool results, user text and `system` / `developer` messages. This is where hook output reaches the model. Each CLI puts it in a different place:
 
-| Hook output | Claude Code 2.1.351 | Codex CLI 0.178.0 | Gemini CLI 0.74.0 |
-|---|---|---|---|
-| context after a tool (`additionalContext` from PostToolUse or AfterTool) | `system` message after the `tool_result` | `developer` message before the `function_call_output` | added to the `functionResponse` itself |
-| tool blocked before it runs (PreToolUse or BeforeTool, `exit 2` + stderr) | error `tool_result` with the stderr | `function_call_output` with the stderr | `functionResponse` with the stderr |
-| a stop hook that blocks (Stop `exit 2` + stderr, AfterAgent `{"decision":"deny"}`) | new user message, `Stop hook feedback: ...` | new user message, `<hook_prompt ...>...</hook_prompt>` | new user message with the reason only |
-| any hook, `exit 1` + stderr | not sent to the model | not sent to the model | not sent to the model |
+| Hook output | Claude Code 2.1.351 | Codex CLI 0.178.0 | Gemini CLI 0.74.0 | Antigravity CLI 1.5.32 |
+|---|---|---|---|---|
+| context after a tool (`additionalContext` from PostToolUse or AfterTool) | `system` message after the `tool_result` | `developer` message before the `function_call_output` | added to the `functionResponse` itself | no `additionalContext`. PostToolUse `overwriteResult` replaces the tool output |
+| tool blocked before it runs (PreToolUse or BeforeTool, `exit 2` + stderr) | error `tool_result` with the stderr | `function_call_output` with the stderr | `functionResponse` with the stderr | only `{"decision":"deny"}` blocks: error `functionResponse` with the reason. `exit 2` does not block |
+| a stop hook that blocks (Stop `exit 2` + stderr, AfterAgent `deny`, `agy` Stop `continue`) | new user message, `Stop hook feedback: ...` | new user message, `<hook_prompt ...>...</hook_prompt>` | new user message with the reason only | new user content with the reason |
+| any hook, `exit 1` + stderr | not sent to the model | not sent to the model | not sent to the model | not sent to the model (tested with `exit 2`, which is also a failure here) |
 
 `new_input_contains` matches the text and ignores the role, so one scenario works for every CLI. Use `new_input_not_contains` to check that a hook stayed silent.
 
@@ -234,7 +256,7 @@ Expectations still run on the full request in memory. It is never written anywhe
 
 ## Running the end-to-end tests
 
-`cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code, Codex or Gemini CLI run in Docker. You only need Docker, not the CLIs:
+`cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code, Codex, Gemini CLI or Antigravity CLI run in Docker. You only need Docker, not the CLIs:
 
 ```bash
 scripts/e2e-docker.sh                  # all E2E tests
@@ -259,6 +281,10 @@ The tests check this themselves. They stop before the CLI starts if they do not 
 | `gemini_before_tool_hook_blocks_command` | BeforeTool `exit 2` stops `rm -rf` and returns the reason in the `functionResponse` |
 | `gemini_after_tool_context_lands_in_tool_result_and_drops_exit_1_output` | AfterTool `additionalContext` is added to the tool result, stderr of a hook that exits 1 is not |
 | `gemini_after_agent_deny_adds_one_turn_with_reason` | AfterAgent `deny` adds exactly one turn with the reason, `stop_hook_active` ends the loop |
+| `agy_pre_tool_use_deny_blocks_command` | PreToolUse `{"decision":"deny"}` stops the command, the reason comes back as an error tool result |
+| `agy_pre_tool_use_exit_2_does_not_block` | PreToolUse `exit 2` is a hook failure in `agy`, the command still runs |
+| `agy_post_tool_use_overwrite_result_replaces_output` | PostToolUse `overwriteResult` replaces what the model sees |
+| `agy_stop_continue_adds_one_turn_with_reason` | Stop `continue` adds exactly one turn with the reason, `continuationActive` ends the loop |
 | `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
 | `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
 

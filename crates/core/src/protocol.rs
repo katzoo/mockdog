@@ -247,7 +247,7 @@ fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
-            |content| content.get("role").and_then(Value::as_str) == Some("model"),
+            is_gemini_model_output,
         ),
     };
 
@@ -454,6 +454,16 @@ fn extract_openai_chat_signals(body: &Value) -> (Option<String>, Option<Normaliz
     (last_user_text, last_tool_result)
 }
 
+/// A `model` content with at least one part the model wrote. Antigravity CLI sends tool
+/// results as `functionResponse` parts in a `model` content, and those are tool input.
+fn is_gemini_model_output(content: &Value) -> bool {
+    content.get("role").and_then(Value::as_str) == Some("model")
+        && content
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| parts.iter().any(|p| gemini_function_response(p).is_none()))
+}
+
 /// Function names from `tools[].functionDeclarations` (or `function_declarations`).
 fn gemini_tool_names(body: &Value) -> Vec<String> {
     body.get("tools")
@@ -526,9 +536,7 @@ fn extract_gemini_signals(body: &Value) -> (Option<String>, Option<NormalizedToo
         .into_iter()
         .flatten()
     {
-        if content.get("role").and_then(Value::as_str) == Some("model") {
-            continue;
-        }
+        let is_model = content.get("role").and_then(Value::as_str) == Some("model");
         let mut texts = Vec::new();
         for part in content
             .get("parts")
@@ -546,7 +554,9 @@ fn extract_gemini_signals(body: &Value) -> (Option<String>, Option<NormalizedToo
                     is_error,
                     content: text,
                 });
-            } else if let Some(text) = part.get("text").and_then(Value::as_str) {
+            } else if let Some(text) = part.get("text").and_then(Value::as_str)
+                && !is_model
+            {
                 texts.push(text);
             }
         }
@@ -1538,5 +1548,34 @@ mod tests {
         assert_eq!(body["error"]["code"], 429);
         assert_eq!(body["error"]["status"], "RESOURCE_EXHAUSTED");
         assert_eq!(headers, [("retry-after".to_string(), "2".to_string())]);
+    }
+
+    /// Antigravity CLI sends the tool result in a `model` content. A `functionResponse` is
+    /// always tool input, whatever the role.
+    #[test]
+    fn gemini_function_response_in_a_model_content_is_new_input() {
+        let body = json!({ "contents": [
+            { "role": "user", "parts": [{ "text": "run it" }] },
+            { "role": "model", "parts": [{
+                "functionCall": { "id": "call_1", "name": "run_command", "args": {} },
+                "thoughtSignature": "sig"
+            }]},
+            { "role": "model", "parts": [{ "functionResponse": {
+                "id": "call_1", "name": "run_command", "response": { "output": "hi" }
+            }}]}
+        ]});
+        let req = normalize_request(Protocol::GeminiGenerateContent, &body);
+        let result = req.last_tool_result.expect("tool result");
+        assert_eq!(result.tool_use_id.as_deref(), Some("call_1"));
+        assert_eq!(result.content, "hi");
+        assert_eq!(req.last_user_text.as_deref(), Some("run it"));
+        assert_eq!(req.new_input_text, "hi");
+        assert_eq!(
+            req.new_input_parts,
+            vec![InputPart {
+                kind: InputKind::ToolResult,
+                chars: 2
+            }]
+        );
     }
 }

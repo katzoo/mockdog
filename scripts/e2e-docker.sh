@@ -10,13 +10,13 @@
 #   scripts/e2e-docker.sh stop_hook         # only tests whose name contains "stop_hook"
 #
 # Pin other CLI versions with CLAUDE_CODE_VERSION=... CODEX_VERSION=... GEMINI_CLI_VERSION=...
-# in the environment.
+# in the environment. Antigravity CLI needs AGY_URL=... and AGY_SHA512=... together.
 set -eu
 
 cd "$(dirname "$0")/.."
 
 image=mockdog-e2e:local
-tests="--test claude_code_e2e --test codex_e2e --test gemini_cli_e2e --test sandbox_e2e"
+tests="--test claude_code_e2e --test codex_e2e --test gemini_cli_e2e --test antigravity_cli_e2e --test sandbox_e2e"
 
 build_args=""
 if [ -n "${CLAUDE_CODE_VERSION:-}" ]; then
@@ -27,6 +27,13 @@ if [ -n "${CODEX_VERSION:-}" ]; then
 fi
 if [ -n "${GEMINI_CLI_VERSION:-}" ]; then
   build_args="$build_args --build-arg GEMINI_CLI_VERSION=$GEMINI_CLI_VERSION"
+fi
+if [ -n "${AGY_URL:-}" ] || [ -n "${AGY_SHA512:-}" ]; then
+  if [ -z "${AGY_URL:-}" ] || [ -z "${AGY_SHA512:-}" ]; then
+    echo "e2e-docker: set AGY_URL and AGY_SHA512 together" >&2
+    exit 1
+  fi
+  build_args="$build_args --build-arg AGY_URL=$AGY_URL --build-arg AGY_SHA512=$AGY_SHA512"
 fi
 
 # shellcheck disable=SC2086
