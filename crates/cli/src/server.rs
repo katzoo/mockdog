@@ -60,10 +60,10 @@ pub fn verify_summary(summary: &TranscriptSummary) -> Vec<String> {
     }
     for rec in &summary.records {
         for failure in &rec.expectation_failures {
-            problems.push(format!(
-                "turn {:?} (seq {}): {failure}",
-                rec.turn_id, rec.seq
-            ));
+            problems.push(match &rec.turn_id {
+                Some(id) => format!("turn {id:?} (seq {}): {failure}", rec.seq),
+                None => format!("seq {}: {failure}", rec.seq),
+            });
         }
     }
     problems

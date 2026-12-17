@@ -4,7 +4,13 @@ use mockdog_core::{ScenarioFormat, parse_scenario, validate_scenario};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
+use std::time::Duration;
+
+/// How long `mockdog run` waits for the command to exit after Ctrl-C before it kills it.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+/// Exit code after Ctrl-C: 128 + SIGINT, like a shell.
+const EXIT_INTERRUPTED: u8 = 130;
 
 const STARTER_SCENARIO_TOML: &str = r#"spec_version = 1
 name = "starter-edit-flow"
@@ -217,9 +223,13 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
             }
         },
         _ = tokio::signal::ctrl_c() => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            None
+            // In a terminal the child gets the same SIGINT. Give it time to clean up.
+            if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_err() {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            handle.shutdown().await;
+            return ExitCode::from(EXIT_INTERRUPTED);
         }
     };
 
@@ -243,14 +253,30 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
     }
 
     if !status.success() {
-        return status
-            .code()
-            .and_then(|c| u8::try_from(c).ok())
-            .map(ExitCode::from)
-            .unwrap_or(ExitCode::FAILURE);
+        return child_exit_code(status);
     }
 
     ExitCode::SUCCESS
+}
+
+/// Maps the child status to our exit code. A child killed by signal N gives 128 + N, like a shell.
+fn child_exit_code(status: ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return u8::try_from(code)
+            .map(ExitCode::from)
+            .unwrap_or(ExitCode::FAILURE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            eprintln!("mockdog: command exited with {status}");
+            return u8::try_from(128 + signal)
+                .map(ExitCode::from)
+                .unwrap_or(ExitCode::FAILURE);
+        }
+    }
+    ExitCode::FAILURE
 }
 
 fn load_and_validate(path: &Path) -> Result<mockdog_core::Scenario, String> {

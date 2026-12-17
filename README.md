@@ -32,7 +32,9 @@ npx mockdog run mockdog.scenario.toml -- sh -c 'echo "$MOCKDOG_URL"'
 
 `npx` installs a prebuilt native binary (about 1.6 MB, no Node.js runtime needed at run time). To build from source, run `cargo build --release`.
 
-`mockdog run` starts the server on a free port, passes `MOCKDOG_URL` and `MOCKDOG_PORT` to the command after `--`, checks `/__mockdog/verify` when the command exits and returns a non-zero exit code if any turn or expectation fails. Run the CLI in a throwaway `HOME` with a dummy API key, so it never reads your real config or account:
+`mockdog run` starts the server on a free port, passes `MOCKDOG_URL` and `MOCKDOG_PORT` to the command after `--`, checks `/__mockdog/verify` when the command exits and returns a non-zero exit code if any turn or expectation fails. If the scenario passes, it returns the exit code of the command (128 + N if a signal N killed it). After Ctrl-C it gives the command 2 seconds to exit, then kills it and returns 130.
+
+Run the CLI in a throwaway `HOME` with a dummy API key, so it never reads your real config or account:
 
 ```bash
 DIR=$(mktemp -d)

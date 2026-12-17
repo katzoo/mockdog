@@ -4,6 +4,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+const ONE_TURN: &str = "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntext = \"ok\"\n";
+
+/// Shell command that sends one Anthropic request with `stream: false` to `$MOCKDOG_URL`.
+const POST_X: &str = r#"curl -sf "$MOCKDOG_URL/v1/messages" -H 'content-type: application/json' -d '{"model":"m","stream":false,"messages":[{"role":"user","content":"x"}]}' > /dev/null"#;
+
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir(PathBuf);
@@ -242,7 +247,7 @@ text = "hi back"
     assert!(!wrong_prompt.status.success());
     let stderr = String::from_utf8_lossy(&wrong_prompt.stderr);
     assert!(
-        stderr.contains("expected user prompt to contain 'hello-run'"),
+        stderr.contains(r#"turn "greet" (seq 1): expected user prompt to contain 'hello-run'"#),
         "stderr: {stderr}"
     );
 
@@ -259,4 +264,92 @@ text = "hi back"
         .output()
         .expect("run with child exit 7");
     assert_eq!(child_fail.status.code(), Some(7));
+
+    // 5. A request after the last turn names its seq, not a debug `None` turn id.
+    let extra = mockdog()
+        .arg("run")
+        .arg(&scenario)
+        .args([
+            "--",
+            "sh",
+            "-c",
+            r#"for i in 1 2; do curl -sf "$MOCKDOG_URL/v1/messages" -H 'content-type: application/json' -d '{"model":"m","stream":false,"messages":[{"role":"user","content":"hello-run"}]}' > /dev/null; done"#,
+        ])
+        .output()
+        .expect("run with an extra request");
+    assert!(!extra.status.success());
+    let stderr = String::from_utf8_lossy(&extra.stderr);
+    assert!(
+        stderr.contains("  - seq 2: unexpected request"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("None"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_maps_child_signal_to_128_plus_signal() {
+    let dir = TempDir::new("run-signal");
+    let scenario = dir.path().join("one-turn.toml");
+    fs::write(&scenario, ONE_TURN).unwrap();
+
+    let out = mockdog()
+        .arg("run")
+        .arg(&scenario)
+        .args(["--", "sh", "-c", &format!("{POST_X}; kill -9 $$")])
+        .output()
+        .expect("run with child killed by SIGKILL");
+    assert_eq!(out.status.code(), Some(128 + 9));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("signal: 9"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_lets_child_clean_up_after_ctrl_c() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let dir = TempDir::new("run-interrupt");
+    let scenario = dir.path().join("one-turn.toml");
+    fs::write(&scenario, ONE_TURN).unwrap();
+    let ready = dir.path().join("ready");
+    let cleaned = dir.path().join("cleaned");
+
+    // The trap takes 100 ms, so an instant SIGKILL from mockdog would skip it.
+    let script = format!(
+        "trap 'sleep 0.1; touch \"{}\"; exit 0' INT; touch \"{}\"; sleep 5",
+        cleaned.display(),
+        ready.display()
+    );
+    let mut child = KillOnDrop(
+        mockdog()
+            .arg("run")
+            .arg(&scenario)
+            .args(["--", "sh", "-c", &script])
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn mockdog run"),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "child never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // mockdog listens for SIGINT right after it starts the child. Leave it a moment.
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Ctrl-C in a terminal sends SIGINT to the whole process group.
+    let pgid = child.0.id();
+    let killed = Command::new("sh")
+        .args(["-c", &format!("kill -INT -{pgid}")])
+        .status()
+        .expect("send SIGINT");
+    assert!(killed.success());
+
+    let status = child.0.wait().expect("wait for mockdog run");
+    assert_eq!(status.code(), Some(130));
+    assert!(cleaned.exists(), "child had no time to run its INT trap");
 }
