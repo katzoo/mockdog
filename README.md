@@ -27,28 +27,30 @@ See [Hook conformance across CLIs](#hook-conformance-across-clis) for every case
 npx mockdog init                      # writes a starter mockdog.scenario.toml
 npx mockdog validate mockdog.scenario.toml
 npx mockdog serve mockdog.scenario.toml --port 0 --print-port
+npx mockdog run mockdog.scenario.toml -- sh -c 'echo "$MOCKDOG_URL"'
 ```
 
 `npx` installs a prebuilt native binary (about 1.6 MB, no Node.js runtime needed at run time). To build from source, run `cargo build --release`.
 
-Run the CLI in a throwaway `HOME` with a dummy API key, so it never reads your real config or account:
+`mockdog run` starts the server on a free port, passes `MOCKDOG_URL` and `MOCKDOG_PORT` to the command after `--`, checks `/__mockdog/verify` when the command exits and returns a non-zero exit code if any turn or expectation fails. Run the CLI in a throwaway `HOME` with a dummy API key, so it never reads your real config or account:
 
 ```bash
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
 mkdir -p "$DIR/home" "$DIR/repo"
 
-cd "$DIR/repo" && \
-HOME="$DIR/home" \
-GIT_CONFIG_GLOBAL=/dev/null \
-ANTHROPIC_API_KEY="sk-ant-mock" \
-ANTHROPIC_BASE_URL="http://127.0.0.1:<port>" \
-CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-  claude -p "edit src/app.ts" --output-format json --permission-mode bypassPermissions
-
-# 200 if the scenario passed, 422 with a list of problems if not
-curl -sf "http://127.0.0.1:<port>/__mockdog/verify" | jq .
+npx mockdog run mockdog.scenario.toml -- sh -c '
+  cd "$1/repo" &&
+  HOME="$1/home" \
+  GIT_CONFIG_GLOBAL=/dev/null \
+  ANTHROPIC_API_KEY="sk-ant-mock" \
+  ANTHROPIC_BASE_URL="$MOCKDOG_URL" \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    claude -p "edit src/app.ts" --output-format json --permission-mode bypassPermissions
+' _ "$DIR"
 ```
+
+You can also run `mockdog serve` in the background and query `GET /__mockdog/verify` directly (`200` on pass, `422` with `problems` on failure).
 
 ### Codex CLI
 

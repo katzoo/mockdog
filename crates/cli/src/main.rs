@@ -1,7 +1,8 @@
 use clap::{Parser, Subcommand};
-use mockdog::server::start_server;
+use mockdog::server::{start_server, verify_summary};
 use mockdog_core::{ScenarioFormat, parse_scenario, validate_scenario};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -64,10 +65,20 @@ enum Commands {
         #[arg(long)]
         print_port: bool,
     },
+    /// Start mockdog for a scenario, run a command with MOCKDOG_URL and MOCKDOG_PORT, then verify
+    Run {
+        path: PathBuf,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Command and arguments to run (pass after `--`)
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Init { path } => cmd_init(&path),
@@ -77,7 +88,26 @@ async fn main() -> ExitCode {
             host,
             port,
             print_port,
-        } => cmd_serve(&path, &host, port, print_port).await,
+        } => run_async(cmd_serve(&path, &host, port, print_port)),
+        Commands::Run {
+            path,
+            host,
+            port,
+            command,
+        } => run_async(cmd_run(&path, &host, port, &command)),
+    }
+}
+
+fn run_async<F: Future<Output = ExitCode>>(fut: F) -> ExitCode {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt.block_on(fut),
+        Err(err) => {
+            eprintln!("error: failed to start runtime: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -143,6 +173,83 @@ async fn cmd_serve(path: &Path, host: &str, port: u16, print_port: bool) -> Exit
         eprintln!("warning: ctrl-c listener failed: {err}");
     }
     handle.shutdown().await;
+    ExitCode::SUCCESS
+}
+
+async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> ExitCode {
+    let scenario = match load_and_validate(path) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let handle = match start_server(host, port, scenario).await {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("error: failed to bind {host}:{port}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let program = &command[0];
+    let mut child = match tokio::process::Command::new(program)
+        .args(&command[1..])
+        .env("MOCKDOG_URL", handle.base_url())
+        .env("MOCKDOG_PORT", handle.addr().port().to_string())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("error: failed to run {program}: {err}");
+            handle.shutdown().await;
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let status = tokio::select! {
+        res = child.wait() => match res {
+            Ok(status) => Some(status),
+            Err(err) => {
+                eprintln!("error: failed to wait for {program}: {err}");
+                None
+            }
+        },
+        _ = tokio::signal::ctrl_c() => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            None
+        }
+    };
+
+    let summary = handle.summary();
+    handle.shutdown().await;
+
+    let Some(status) = status else {
+        return ExitCode::FAILURE;
+    };
+
+    let problems = verify_summary(&summary);
+    if !problems.is_empty() {
+        eprintln!("mockdog: scenario verification failed:");
+        for problem in problems {
+            eprintln!("  - {problem}");
+        }
+        if !status.success() {
+            eprintln!("mockdog: command exited with {status}");
+        }
+        return ExitCode::FAILURE;
+    }
+
+    if !status.success() {
+        return status
+            .code()
+            .and_then(|c| u8::try_from(c).ok())
+            .map(ExitCode::from)
+            .unwrap_or(ExitCode::FAILURE);
+    }
+
     ExitCode::SUCCESS
 }
 

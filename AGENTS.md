@@ -7,7 +7,7 @@
 | Path | What |
 |---|---|
 | `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
-| `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
+| `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`, `run`) and the hyper/tokio server |
 | `crates/cli/tests/` | server tests (offline), the hook conformance suite (`conformance_e2e.rs` with adapters in `conformance/mod.rs`, bridge plugin in `fixtures/`), container checks (`sandbox_e2e.rs`) and shared setup in `common/mod.rs` |
 | `examples/` | sample scenarios, synthetic only |
 | `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |

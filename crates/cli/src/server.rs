@@ -47,6 +47,26 @@ impl MockServerHandle {
     }
 }
 
+/// Returns every scenario verification problem found in `summary`.
+pub fn verify_summary(summary: &TranscriptSummary) -> Vec<String> {
+    let mut problems = Vec::new();
+    if summary.main_turns_consumed != summary.total_turns_defined {
+        problems.push(format!(
+            "expected {} main turn(s) to be consumed, got {}",
+            summary.total_turns_defined, summary.main_turns_consumed
+        ));
+    }
+    for rec in &summary.records {
+        for failure in &rec.expectation_failures {
+            problems.push(format!(
+                "turn {:?} (seq {}): {failure}",
+                rec.turn_id, rec.seq
+            ));
+        }
+    }
+    problems
+}
+
 pub async fn start_server(
     host: &str,
     port: u16,
@@ -114,21 +134,7 @@ async fn route_request(
         }
         (&Method::GET, "/__mockdog/verify") => {
             let summary = engine.lock().expect("engine mutex").summary();
-            let mut problems = Vec::new();
-            if summary.main_turns_consumed != summary.total_turns_defined {
-                problems.push(format!(
-                    "expected {} main turn(s) to be consumed, got {}",
-                    summary.total_turns_defined, summary.main_turns_consumed
-                ));
-            }
-            for rec in &summary.records {
-                for failure in &rec.expectation_failures {
-                    problems.push(format!(
-                        "turn {:?} (seq {}): {failure}",
-                        rec.turn_id, rec.seq
-                    ));
-                }
-            }
+            let problems = verify_summary(&summary);
             let ok = problems.is_empty();
             let status = if ok {
                 StatusCode::OK
