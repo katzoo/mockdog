@@ -174,6 +174,16 @@ This is how you check that a Stop hook did *not* block: script only the turns yo
 | `GET /__mockdog/transcript` | every recorded request as names, counts and lengths (no request text) |
 | `GET /__mockdog/health` | `{"status":"ok"}` |
 
+### Protocol references
+
+mockdog speaks only the subset of each API that coding CLIs use: text, tool calls, tool results and streaming. When a CLI sends something new, check the official reference first:
+
+| Protocol | Request and response | Streaming |
+|---|---|---|
+| Anthropic Messages | [Messages API](https://platform.claude.com/docs/en/api/messages) | [Streaming messages](https://platform.claude.com/docs/en/build-with-claude/streaming) |
+| OpenAI Responses | [Create a response](https://developers.openai.com/api/reference/resources/responses/methods/create) | [Streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events) |
+| OpenAI Chat Completions | [Create a chat completion](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | [Streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events) |
+
 ## What the transcript keeps
 
 The transcript (`/__mockdog/transcript`, `/__mockdog/verify` and failure messages) never contains text from a request. For each request it keeps only these fields (in `records[].request`):
