@@ -171,6 +171,31 @@ async fn route_request(
         (&Method::POST, "/v1/chat/completions") => {
             handle_protocol_request(Protocol::OpenAiChat, req, headers, engine).await
         }
+        (&Method::POST, p) if gemini_route(p).is_some() => {
+            let (model, method) = gemini_route(p).expect("checked above");
+            match method {
+                "generateContent" | "streamGenerateContent" => {
+                    let url_fields = json!({
+                        "model": model,
+                        "stream": method == "streamGenerateContent"
+                    });
+                    handle_request_with(
+                        Protocol::GeminiGenerateContent,
+                        req,
+                        headers,
+                        engine,
+                        Some(url_fields),
+                    )
+                    .await
+                }
+                "countTokens" => json_response(StatusCode::OK, &[], &json!({ "totalTokens": 128 })),
+                _ => json_response(
+                    StatusCode::NOT_FOUND,
+                    &[],
+                    &json!({ "error": format!("mockdog: unhandled Gemini method {method}") }),
+                ),
+            }
+        }
         (&Method::POST, p) if p.starts_with("/api/event_logging") => {
             json_response(StatusCode::OK, &[], &json!({}))
         }
@@ -182,11 +207,31 @@ async fn route_request(
     }
 }
 
+/// Splits `/v1beta/models/{model}:{method}` (or `/v1/...`) into model and method.
+fn gemini_route(path: &str) -> Option<(&str, &str)> {
+    let rest = path
+        .strip_prefix("/v1beta/models/")
+        .or_else(|| path.strip_prefix("/v1/models/"))?;
+    rest.rsplit_once(':')
+}
+
 async fn handle_protocol_request(
     protocol: Protocol,
     req: Request<Incoming>,
     headers: BTreeMap<String, String>,
     engine: Arc<Mutex<ScenarioEngine>>,
+) -> Response<RespBody> {
+    handle_request_with(protocol, req, headers, engine, None).await
+}
+
+/// The server copies `url_fields` into the body before the engine reads it. Gemini puts the model
+/// and the stream flag in the URL, the other protocols in the body.
+async fn handle_request_with(
+    protocol: Protocol,
+    req: Request<Incoming>,
+    headers: BTreeMap<String, String>,
+    engine: Arc<Mutex<ScenarioEngine>>,
+    url_fields: Option<Value>,
 ) -> Response<RespBody> {
     let raw_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -199,7 +244,7 @@ async fn handle_protocol_request(
         }
     };
 
-    let body: Value = match serde_json::from_slice(&raw_bytes) {
+    let mut body: Value = match serde_json::from_slice(&raw_bytes) {
         Ok(val) => val,
         Err(err) => {
             return json_response(
@@ -209,6 +254,10 @@ async fn handle_protocol_request(
             );
         }
     };
+
+    if let (Some(Value::Object(fields)), Some(obj)) = (url_fields, body.as_object_mut()) {
+        obj.extend(fields);
+    }
 
     let outcome = {
         let mut guard = engine.lock().expect("engine mutex");

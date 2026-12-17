@@ -9,13 +9,14 @@
 #   scripts/e2e-docker.sh                   # all E2E tests
 #   scripts/e2e-docker.sh stop_hook         # only tests whose name contains "stop_hook"
 #
-# Pin other CLI versions with CLAUDE_CODE_VERSION=... CODEX_VERSION=... in the environment.
+# Pin other CLI versions with CLAUDE_CODE_VERSION=... CODEX_VERSION=... GEMINI_CLI_VERSION=...
+# in the environment.
 set -eu
 
 cd "$(dirname "$0")/.."
 
 image=mockdog-e2e:local
-tests="--test claude_code_e2e --test codex_e2e --test sandbox_e2e"
+tests="--test claude_code_e2e --test codex_e2e --test gemini_cli_e2e --test sandbox_e2e"
 
 build_args=""
 if [ -n "${CLAUDE_CODE_VERSION:-}" ]; then
@@ -23,6 +24,9 @@ if [ -n "${CLAUDE_CODE_VERSION:-}" ]; then
 fi
 if [ -n "${CODEX_VERSION:-}" ]; then
   build_args="$build_args --build-arg CODEX_VERSION=$CODEX_VERSION"
+fi
+if [ -n "${GEMINI_CLI_VERSION:-}" ]; then
+  build_args="$build_args --build-arg GEMINI_CLI_VERSION=$GEMINI_CLI_VERSION"
 fi
 
 # shellcheck disable=SC2086

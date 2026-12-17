@@ -1,0 +1,30 @@
+# Gemini CLI: the model asks for a shell command, a BeforeTool hook blocks it,
+# and the next request must carry the hook's reason in the tool result.
+spec_version = 1
+name = "gemini-shell-blocked-by-hook"
+
+[side_requests]
+reply_when_no_tools = "ok"
+
+# Turn 1: call the shell tool with a command the hook should stop
+[[turns]]
+id = "try-rm"
+
+[turns.reply]
+text = "Cleaning the build directory."
+
+[[turns.reply.tool_calls]]
+id = "call_rm_1"
+name = "run_shell_command"
+input = { command = "rm -rf build" }
+
+# Turn 2: check that the hook's reason came back as the tool result, then finish
+[[turns]]
+id = "ack-hook-block"
+
+[turns.expect]
+last_tool_use_id = "call_rm_1"
+last_tool_result_contains = "not allowed"
+
+[turns.reply]
+text = "Understood, the hook blocked the command."

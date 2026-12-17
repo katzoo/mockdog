@@ -1,8 +1,6 @@
 //! Real end-to-end tests against an installed `claude` CLI binary.
 //!
-//! Kept `#[ignore]` so default `cargo test` works in CI without external CLIs.
-//! Run locally with:
-//! `cargo test -p mockdog --test claude_code_e2e -- --ignored --nocapture`
+//! Kept `#[ignore]`: they run only in the E2E container. Use `scripts/e2e-docker.sh`.
 
 mod common;
 
@@ -44,7 +42,7 @@ async fn run_claude(sandbox: &Sandbox, scenario_toml: &str, prompt: &str) -> Run
 }
 
 #[tokio::test]
-#[ignore = "requires local `claude` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn claude_code_runs_pre_tool_use_hook_and_blocks_edit() {
     let sandbox = Sandbox::new("mockdog-claude-pre-");
     let original = "export const a = 1;\n";
@@ -105,7 +103,7 @@ text = "Understood, the PreToolUse hook blocked the edit."
 /// Allow path: real `claude` executes `Edit`, modifies the file on disk, triggers
 /// `PostToolUse`, and finishes cleanly.
 #[tokio::test]
-#[ignore = "requires local `claude` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn claude_code_applies_edit_and_runs_post_tool_use_hook() {
     let sandbox = Sandbox::new("mockdog-claude-post-");
     let app_ts = sandbox.write_repo_file("src/app.ts", "export const a = 1;\n");
@@ -175,7 +173,7 @@ text = "Updated src/app.ts cleanly."
 /// Hook output channels: JSON `additionalContext` on exit 0 reaches the model; stderr on
 /// exit 1 does not (Claude Code only shows it to the user).
 #[tokio::test]
-#[ignore = "requires local `claude` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn claude_code_delivers_additional_context_and_drops_exit_1_output() {
     let sandbox = Sandbox::new("mockdog-claude-channels-");
     let notes = sandbox.write_repo_file("notes.txt", "x = 1\n");
@@ -232,7 +230,7 @@ text = "Read notes.txt."
 /// A Stop hook that exits 2 makes Claude Code send one more request carrying the feedback;
 /// `stop_hook_active` then lets the second stop through.
 #[tokio::test]
-#[ignore = "requires local `claude` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn claude_code_stop_hook_block_adds_one_turn_with_feedback() {
     let sandbox = Sandbox::new("mockdog-claude-stop-block-");
     let stop = write_hook_script(
@@ -273,7 +271,7 @@ text = "Ran the formatter."
 /// A Stop hook that passes must not add a turn: any extra request would show up as
 /// `unexpected_requests` and fail the scenario.
 #[tokio::test]
-#[ignore = "requires local `claude` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn claude_code_passing_stop_hook_adds_no_turn() {
     let sandbox = Sandbox::new("mockdog-claude-stop-pass-");
     let marker = sandbox.root().join("stop-hook-ran");

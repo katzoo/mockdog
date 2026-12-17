@@ -713,6 +713,33 @@ name = "Bash"
                 }),
             ),
         ];
+        let bodies = bodies.into_iter().chain([(
+            Protocol::GeminiGenerateContent,
+            json!({
+                "model": "m",
+                "systemInstruction": { "parts": [{ "text": "SECRET system" }] },
+                "tools": [{ "functionDeclarations": [
+                    { "name": "Bash", "description": "SECRET tool", "parameters": schema }
+                ]}],
+                "generationConfig": { "responseSchema": { "description": "SECRET config" } },
+                "future_field": "SECRET future",
+                "contents": [
+                    { "role": "user", "parts": [{ "text": "SECRET user" }] },
+                    { "role": "model", "parts": [
+                        { "text": "SECRET model" },
+                        { "functionCall": { "id": "call_1", "name": "Bash",
+                                            "args": { "cmd": "SECRET args" } },
+                          "thoughtSignature": "SECRET signature" }
+                    ]},
+                    { "role": "user", "parts": [
+                        { "functionResponse": { "id": "call_1", "name": "Bash",
+                                                "response": { "output": "SECRET output" } } },
+                        { "text": "SECRET hook context" },
+                        { "futurePart": "SECRET part" }
+                    ]}
+                ]
+            }),
+        )]);
         let headers = BTreeMap::from([
             ("x-api-key".to_string(), "SECRET key".to_string()),
             ("user-agent".to_string(), "SECRET agent".to_string()),

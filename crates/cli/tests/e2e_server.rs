@@ -264,3 +264,127 @@ text = "Done."
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn gemini_stream_function_call_then_function_response() {
+    let raw = r#"
+spec_version = 1
+name = "gemini-flow"
+
+[[turns]]
+id = "call-tool"
+[turns.reply]
+text = "Listing files."
+[[turns.reply.tool_calls]]
+id = "call_1"
+name = "run_shell_command"
+input = { command = "ls" }
+
+[[turns]]
+id = "after-tool"
+[turns.expect]
+last_tool_use_id = "call_1"
+last_tool_result_contains = "a.txt"
+new_input_contains = "a.txt"
+[turns.reply]
+text = "Done."
+"#;
+    let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
+    let handle = start_server("127.0.0.1", 0, scenario)
+        .await
+        .expect("start server");
+    let client = reqwest::Client::new();
+    let base = handle.base_url();
+    let tools = json!([{ "functionDeclarations": [{ "name": "run_shell_command" }] }]);
+
+    let tokens: serde_json::Value = client
+        .post(format!("{base}/v1beta/models/gemini-test:countTokens"))
+        .json(&json!({ "contents": [] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tokens["totalTokens"], 128);
+
+    let sse = client
+        .post(format!(
+            "{base}/v1beta/models/gemini-test:streamGenerateContent?alt=sse"
+        ))
+        .header("x-goog-api-key", "dummy-gemini-key")
+        .json(&json!({
+            "systemInstruction": { "parts": [{ "text": "vendor prompt" }] },
+            "tools": tools,
+            "contents": [{ "role": "user", "parts": [{ "text": "list files" }] }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let chunks: Vec<serde_json::Value> = sse
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str(data).expect("JSON chunk"))
+        .collect();
+    let call = chunks
+        .iter()
+        .flat_map(|c| {
+            c["candidates"][0]["content"]["parts"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .find_map(|p| p.get("functionCall").cloned())
+        .expect("a functionCall part");
+    assert_eq!(
+        call,
+        json!({ "id": "call_1", "name": "run_shell_command", "args": { "command": "ls" } })
+    );
+    assert_eq!(
+        chunks.last().unwrap()["candidates"][0]["finishReason"],
+        "STOP"
+    );
+
+    let reply: serde_json::Value = client
+        .post(format!("{base}/v1beta/models/gemini-test:generateContent"))
+        .header("x-goog-api-key", "dummy-gemini-key")
+        .json(&json!({
+            "tools": tools,
+            "contents": [
+                { "role": "user", "parts": [{ "text": "list files" }] },
+                { "role": "model", "parts": [{ "functionCall": call }] },
+                { "role": "user", "parts": [{ "functionResponse": {
+                    "id": "call_1", "name": "run_shell_command",
+                    "response": { "output": "a.txt" }
+                }}]}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["candidates"][0]["content"]["parts"][0]["text"],
+        "Done."
+    );
+
+    let transcript = handle.summary();
+    assert!(transcript.all_expectations_passed, "{transcript:#?}");
+    assert_eq!(transcript.main_turns_consumed, 2);
+    assert!(transcript.records[0].request.stream);
+    assert!(!transcript.records[1].request.stream);
+    assert_eq!(transcript.records[0].request.model, "gemini-test");
+    let raw_transcript = serde_json::to_string(&transcript).unwrap();
+    for leaked in ["dummy-gemini-key", "vendor prompt", "list files", "a.txt"] {
+        assert!(
+            !raw_transcript.contains(leaked),
+            "{leaked:?} in {raw_transcript}"
+        );
+    }
+    handle.shutdown().await;
+}

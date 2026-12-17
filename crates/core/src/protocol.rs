@@ -5,14 +5,19 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Protocol {
     AnthropicMessages,
     OpenAiResponses,
     OpenAiChat,
+    /// Gemini API `generateContent` and `streamGenerateContent`. The model and the stream flag
+    /// come from the URL, so the server copies them into the body as `model` and `stream`.
+    GeminiGenerateContent,
 }
 
 /// The last tool result in a request. Holds request text, so it has no `Serialize` and its
-/// `Debug` prints lengths only: it is for matching and never reaches a transcript or a log.
+/// `Debug` prints lengths only. The engine uses it to match turns, and it never reaches a
+/// transcript or a log.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NormalizedToolResult {
     pub tool_use_id: Option<String>,
@@ -36,7 +41,7 @@ pub struct NormalizedRequest {
     pub last_user_text: Option<String>,
     pub last_tool_result: Option<NormalizedToolResult>,
     /// Text of everything the harness appended after the model's last output: tool results,
-    /// user text, and `system` / `developer` messages. Hook output lands here (for example
+    /// user text and `system` / `developer` messages. Hook output lands here (for example
     /// `additionalContext` or Stop hook feedback), whichever role the harness puts it in.
     pub new_input_text: String,
     /// Kind and length of each part of `new_input_text`, without the text.
@@ -174,24 +179,27 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         .to_string();
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
-    let tool_names: Vec<String> = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|t| {
-                    t.get("name")
-                        .and_then(Value::as_str)
-                        .or_else(|| {
-                            t.get("function")
-                                .and_then(|f| f.get("name"))
-                                .and_then(Value::as_str)
-                        })
-                        .map(ToString::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let tool_names: Vec<String> = match protocol {
+        Protocol::GeminiGenerateContent => gemini_tool_names(body),
+        _ => body
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        t.get("name")
+                            .and_then(Value::as_str)
+                            .or_else(|| {
+                                t.get("function")
+                                    .and_then(|f| f.get("name"))
+                                    .and_then(Value::as_str)
+                            })
+                            .map(ToString::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
 
     let has_tools = !tool_names.is_empty();
 
@@ -199,6 +207,7 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
         Protocol::AnthropicMessages => extract_anthropic_last_signals(body),
         Protocol::OpenAiResponses => extract_openai_responses_signals(body),
         Protocol::OpenAiChat => extract_openai_chat_signals(body),
+        Protocol::GeminiGenerateContent => extract_gemini_signals(body),
     };
     let (new_input_text, new_input_parts) = extract_new_input(protocol, body);
 
@@ -215,8 +224,8 @@ pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest 
     }
 }
 
-/// Collects the text of all input items after the last model output item, and the kind and
-/// length of each part.
+/// Collects the text of all input items after the last model output item. Also returns the
+/// kind and length of each part.
 fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart>) {
     let (items, is_model_output): (&[Value], fn(&Value) -> bool) = match protocol {
         Protocol::AnthropicMessages | Protocol::OpenAiChat => (
@@ -233,6 +242,13 @@ fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart
             Some(Value::Array(items)) => (items.as_slice(), is_responses_model_output),
             _ => return (String::new(), Vec::new()),
         },
+        Protocol::GeminiGenerateContent => (
+            body.get("contents")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            |content| content.get("role").and_then(Value::as_str) == Some("model"),
+        ),
     };
 
     let start = items
@@ -254,6 +270,7 @@ fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart
                 }
                 None => parts.push((role_kind, flatten_content_value(item.get("content")))),
             },
+            Protocol::GeminiGenerateContent => parts.extend(gemini_content_parts(item)),
         }
     }
     parts.retain(|(_, text)| !text.is_empty());
@@ -270,7 +287,7 @@ fn extract_new_input(protocol: Protocol, body: &Value) -> (String, Vec<InputPart
     (text, summary)
 }
 
-/// Responses API items produced by the model: assistant messages, reasoning, and every
+/// Responses API items produced by the model: assistant messages, `reasoning` items and every
 /// `*_call` item (`function_call`, `custom_tool_call`, `local_shell_call`, ...).
 fn is_responses_model_output(item: &Value) -> bool {
     if item.get("role").and_then(Value::as_str) == Some("assistant") {
@@ -437,6 +454,109 @@ fn extract_openai_chat_signals(body: &Value) -> (Option<String>, Option<Normaliz
     (last_user_text, last_tool_result)
 }
 
+/// Function names from `tools[].functionDeclarations` (or `function_declarations`).
+fn gemini_tool_names(body: &Value) -> Vec<String> {
+    body.get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| {
+            tool.get("functionDeclarations")
+                .or_else(|| tool.get("function_declarations"))
+                .and_then(Value::as_array)
+        })
+        .flatten()
+        .filter_map(|decl| decl.get("name").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Text and error flag of a `functionResponse.response` object. By convention the result
+/// is under `output` and a failure under `error`.
+fn gemini_response_text(response: Option<&Value>) -> (String, bool) {
+    let as_text = |v: &Value| {
+        v.as_str()
+            .map_or_else(|| v.to_string(), ToString::to_string)
+    };
+    match response {
+        Some(r) if r.get("error").is_some() => (as_text(&r["error"]), true),
+        Some(r) if r.get("output").is_some() => (as_text(&r["output"]), false),
+        Some(Value::Object(map)) if map.is_empty() => (String::new(), false),
+        Some(other) => (as_text(other), false),
+        None => (String::new(), false),
+    }
+}
+
+fn gemini_function_response(part: &Value) -> Option<&Value> {
+    part.get("functionResponse")
+        .or_else(|| part.get("function_response"))
+}
+
+/// Parts of one Gemini content: text by role (no role means `user`), tool results.
+fn gemini_content_parts(content: &Value) -> Vec<(InputKind, String)> {
+    let role_kind = match content.get("role").and_then(Value::as_str) {
+        None => InputKind::User,
+        role => InputKind::from_role(role),
+    };
+    content
+        .get("parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|part| {
+            if let Some(fr) = gemini_function_response(part) {
+                return Some((
+                    InputKind::ToolResult,
+                    gemini_response_text(fr.get("response")).0,
+                ));
+            }
+            part.get("text")
+                .and_then(Value::as_str)
+                .map(|t| (role_kind, t.to_string()))
+        })
+        .collect()
+}
+
+fn extract_gemini_signals(body: &Value) -> (Option<String>, Option<NormalizedToolResult>) {
+    let mut last_user_text = None;
+    let mut last_tool_result = None;
+    for content in body
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if content.get("role").and_then(Value::as_str) == Some("model") {
+            continue;
+        }
+        let mut texts = Vec::new();
+        for part in content
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(fr) = gemini_function_response(part) {
+                let (text, is_error) = gemini_response_text(fr.get("response"));
+                last_tool_result = Some(NormalizedToolResult {
+                    tool_use_id: fr
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    is_error,
+                    content: text,
+                });
+            } else if let Some(text) = part.get("text").and_then(Value::as_str) {
+                texts.push(text);
+            }
+        }
+        if !texts.is_empty() {
+            last_user_text = Some(texts.join("\n"));
+        }
+    }
+    (last_user_text, last_tool_result)
+}
+
 fn flatten_content_value(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(s)) => s.clone(),
@@ -465,6 +585,7 @@ pub fn encode_reply(
         Protocol::AnthropicMessages => encode_anthropic(req, reply, turn_seq, chaos),
         Protocol::OpenAiResponses => encode_openai_responses(req, reply, turn_seq, chaos),
         Protocol::OpenAiChat => encode_openai_chat(req, reply, turn_seq, chaos),
+        Protocol::GeminiGenerateContent => encode_gemini(req, reply, turn_seq, chaos),
     }
 }
 
@@ -498,6 +619,13 @@ pub fn encode_error(
                 "message": format!("mockdog injected HTTP {status}"),
                 "type": if status == 429 { "rate_limit_error" } else { "server_error" },
                 "code": status.to_string()
+            }
+        }),
+        Protocol::GeminiGenerateContent => json!({
+            "error": {
+                "code": status,
+                "message": format!("mockdog injected HTTP {status}"),
+                "status": google_status_name(status)
             }
         }),
     };
@@ -988,6 +1116,100 @@ fn encode_openai_chat(
     }
 }
 
+/// Status names Google APIs put in `error.status`.
+fn google_status_name(status: u16) -> &'static str {
+    match status {
+        400 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 => "NOT_FOUND",
+        409 => "ABORTED",
+        429 => "RESOURCE_EXHAUSTED",
+        499 => "CANCELLED",
+        500 => "INTERNAL",
+        501 => "NOT_IMPLEMENTED",
+        503 => "UNAVAILABLE",
+        504 => "DEADLINE_EXCEEDED",
+        _ => "UNKNOWN",
+    }
+}
+
+fn encode_gemini(
+    req: &NormalizedRequest,
+    reply: &TurnReply,
+    turn_seq: usize,
+    chaos: ChaosConfig,
+) -> WireResponse {
+    let response_id = format!("mockdog-{turn_seq}");
+    let usage = json!({
+        "promptTokenCount": 120,
+        "candidatesTokenCount": 32,
+        "totalTokenCount": 152
+    });
+    let call_parts: Vec<Value> = reply
+        .tool_calls
+        .iter()
+        .map(|c| json!({ "functionCall": { "id": c.id, "name": c.name, "args": c.input } }))
+        .collect();
+
+    // Each group of parts is one streamed chunk: text pieces first, then all calls.
+    let mut groups: Vec<Vec<Value>> = if req.stream {
+        split_utf8_chunks(&reply.text, 24)
+            .into_iter()
+            .map(|chunk| vec![json!({ "text": chunk })])
+            .collect()
+    } else if reply.text.is_empty() {
+        Vec::new()
+    } else {
+        vec![vec![json!({ "text": reply.text })]]
+    };
+    if !call_parts.is_empty() {
+        groups.push(call_parts);
+    }
+    if !req.stream {
+        let parts: Vec<Value> = groups.into_iter().flatten().collect();
+        groups = vec![parts];
+    }
+
+    let last = groups.len().saturating_sub(1);
+    let chunks: Vec<Value> = groups
+        .into_iter()
+        .enumerate()
+        .map(|(idx, parts)| {
+            let mut candidate = json!({
+                "content": { "role": "model", "parts": parts },
+                "index": 0
+            });
+            let mut chunk = json!({ "modelVersion": req.model, "responseId": response_id });
+            if idx == last {
+                candidate["finishReason"] = json!("STOP");
+                chunk["usageMetadata"] = usage.clone();
+            }
+            chunk["candidates"] = json!([candidate]);
+            chunk
+        })
+        .collect();
+
+    if !req.stream {
+        return WireResponse::Json {
+            status: 200,
+            headers: Vec::new(),
+            body: chunks.into_iter().next().unwrap_or(Value::Null),
+        };
+    }
+    WireResponse::Sse {
+        status: 200,
+        frames: chunks
+            .into_iter()
+            .map(|chunk| SseFrame {
+                event: None,
+                data: chunk.to_string(),
+            })
+            .collect(),
+        chaos,
+    }
+}
+
 fn split_utf8_chunks(s: &str, max_chars: usize) -> Vec<String> {
     if s.is_empty() {
         return Vec::new();
@@ -1153,5 +1375,168 @@ mod tests {
         let debug = format!("{req:?}");
         assert!(!debug.contains("SECRET"), "{debug}");
         assert!(debug.contains("new_input_text_chars: 13"), "{debug}");
+    }
+
+    fn gemini_history() -> Value {
+        // Shape sent by Gemini CLI: the tool result comes back as a `functionResponse` part in a
+        // `user` content, matched to the call by `id`.
+        json!({
+            "model": "gemini-test",
+            "systemInstruction": { "parts": [{ "text": "vendor prompt" }] },
+            "tools": [{ "functionDeclarations": [
+                { "name": "run_shell_command", "description": "d", "parameters": {} },
+                { "name": "read_file" }
+            ]}],
+            "contents": [
+                { "role": "user", "parts": [{ "text": "list files" }] },
+                { "role": "model", "parts": [
+                    { "functionCall": { "id": "call_1", "name": "run_shell_command",
+                                        "args": { "command": "ls" } } }
+                ]},
+                { "role": "user", "parts": [
+                    { "functionResponse": { "id": "call_1", "name": "run_shell_command",
+                                            "response": { "output": "a.txt" } } }
+                ]},
+                { "role": "user", "parts": [{ "text": "hook note" }] }
+            ]
+        })
+    }
+
+    #[test]
+    fn gemini_request_reads_tools_tool_result_and_new_input() {
+        let req = normalize_request(Protocol::GeminiGenerateContent, &gemini_history());
+        assert_eq!(req.model, "gemini-test");
+        assert_eq!(req.tool_names, ["run_shell_command", "read_file"]);
+        assert_eq!(req.last_user_text.as_deref(), Some("hook note"));
+        let result = req.last_tool_result.expect("tool result");
+        assert_eq!(result.tool_use_id.as_deref(), Some("call_1"));
+        assert!(!result.is_error);
+        assert_eq!(result.content, "a.txt");
+        assert_eq!(req.new_input_text, "a.txt\nhook note");
+        assert_eq!(
+            req.new_input_parts,
+            vec![
+                InputPart {
+                    kind: InputKind::ToolResult,
+                    chars: 5
+                },
+                InputPart {
+                    kind: InputKind::User,
+                    chars: 9
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn gemini_function_response_with_error_key_is_an_error() {
+        let body = json!({ "contents": [
+            { "role": "model", "parts": [{ "functionCall": { "id": "c", "name": "x" } }] },
+            { "role": "user", "parts": [{ "functionResponse": {
+                "id": "c", "name": "x", "response": { "error": "denied by hook" }
+            }}]}
+        ]});
+        let req = normalize_request(Protocol::GeminiGenerateContent, &body);
+        let result = req.last_tool_result.expect("tool result");
+        assert!(result.is_error);
+        assert_eq!(result.content, "denied by hook");
+    }
+
+    fn gemini_reply() -> TurnReply {
+        TurnReply {
+            text: "Running the command now.".to_string(),
+            tool_calls: vec![crate::scenario::ToolCall {
+                id: "call_9".to_string(),
+                name: "run_shell_command".to_string(),
+                input: json!({ "command": "ls" }),
+            }],
+        }
+    }
+
+    #[test]
+    fn gemini_json_reply_has_text_and_function_call_parts() {
+        let req = normalize_request(Protocol::GeminiGenerateContent, &gemini_history());
+        let WireResponse::Json { status, body, .. } =
+            encode_reply(&req, &gemini_reply(), 1, ChaosConfig::default())
+        else {
+            panic!("expected JSON");
+        };
+        assert_eq!(status, 200);
+        let candidate = &body["candidates"][0];
+        assert_eq!(candidate["finishReason"], "STOP");
+        assert_eq!(candidate["content"]["role"], "model");
+        assert_eq!(
+            candidate["content"]["parts"][0]["text"],
+            "Running the command now."
+        );
+        assert_eq!(
+            candidate["content"]["parts"][1]["functionCall"],
+            json!({ "id": "call_9", "name": "run_shell_command", "args": { "command": "ls" } })
+        );
+        assert!(body["usageMetadata"]["totalTokenCount"].is_u64());
+    }
+
+    #[test]
+    fn gemini_stream_sends_plain_data_frames_and_finishes_once() {
+        let mut body = gemini_history();
+        body["stream"] = json!(true);
+        let req = normalize_request(Protocol::GeminiGenerateContent, &body);
+        let WireResponse::Sse { frames, .. } =
+            encode_reply(&req, &gemini_reply(), 1, ChaosConfig::default())
+        else {
+            panic!("expected SSE");
+        };
+        assert!(frames.iter().all(|f| f.event.is_none()));
+        let chunks: Vec<Value> = frames
+            .iter()
+            .map(|f| serde_json::from_str(&f.data).expect("each frame is JSON"))
+            .collect();
+        let text: String = chunks
+            .iter()
+            .flat_map(|c| {
+                c["candidates"][0]["content"]["parts"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|p| p["text"].as_str().map(ToString::to_string))
+            .collect();
+        assert_eq!(text, "Running the command now.");
+        let calls: Vec<&Value> = chunks
+            .iter()
+            .flat_map(|c| {
+                c["candidates"][0]["content"]["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(|p| p.get("functionCall"))
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "call_9");
+        let finished: Vec<usize> = chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c["candidates"][0].get("finishReason").is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(finished, [chunks.len() - 1]);
+        assert!(chunks.last().unwrap()["usageMetadata"].is_object());
+    }
+
+    #[test]
+    fn gemini_error_uses_google_status_names() {
+        let WireResponse::Json {
+            status,
+            headers,
+            body,
+        } = encode_error(Protocol::GeminiGenerateContent, 429, Some(2))
+        else {
+            panic!("expected JSON");
+        };
+        assert_eq!(status, 429);
+        assert_eq!(body["error"]["code"], 429);
+        assert_eq!(body["error"]["status"], "RESOURCE_EXHAUSTED");
+        assert_eq!(headers, [("retry-after".to_string(), "2".to_string())]);
     }
 }

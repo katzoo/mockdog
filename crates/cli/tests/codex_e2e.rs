@@ -1,8 +1,6 @@
 //! Real end-to-end tests against an installed `codex` CLI binary (OpenAI Responses API).
 //!
-//! Kept `#[ignore]` so default `cargo test` works in CI without external CLIs.
-//! Run locally with:
-//! `cargo test -p mockdog --test codex_e2e -- --ignored --nocapture`
+//! Kept `#[ignore]`: they run only in the E2E container. Use `scripts/e2e-docker.sh`.
 
 mod common;
 
@@ -72,7 +70,7 @@ async fn run_codex(sandbox: &Sandbox, scenario_toml: &str, hooks: &str, prompt: 
 /// and delivers PostToolUse `additionalContext` (as a `developer` message). Stderr of a hook
 /// that exits 1 does not reach the model.
 #[tokio::test]
-#[ignore = "requires local `codex` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn codex_delivers_additional_context_and_drops_exit_1_output() {
     let sandbox = Sandbox::new("mockdog-codex-channels-");
     sandbox.write_repo_file("notes.txt", "x = 1\n");
@@ -119,7 +117,7 @@ text = "Read notes.txt."
 /// A PreToolUse hook that exits 2 stops `exec_command`; its stderr comes back to the model
 /// in the tool output and the command never runs.
 #[tokio::test]
-#[ignore = "requires local `codex` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn codex_pre_tool_use_hook_blocks_command() {
     let sandbox = Sandbox::new("mockdog-codex-pre-");
     let victim = sandbox.write_repo_file("build/keep.txt", "keep\n");
@@ -165,7 +163,7 @@ text = "The hook blocked rm -rf."
 /// A Stop hook that exits 2 makes Codex send one more request carrying the feedback (as a
 /// `<hook_prompt>` user message); `stop_hook_active` then lets the second stop through.
 #[tokio::test]
-#[ignore = "requires local `codex` CLI; run with -- --ignored --nocapture"]
+#[ignore = "runs only in the E2E container; use scripts/e2e-docker.sh"]
 async fn codex_stop_hook_block_adds_one_turn_with_feedback() {
     let sandbox = Sandbox::new("mockdog-codex-stop-");
     let stop = write_hook_script(

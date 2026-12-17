@@ -1,6 +1,6 @@
 # Working in mockdog
 
-`mockdog` is a scripted mock LLM server (HTTP/SSE). Coding CLIs (Claude Code, Codex CLI) talk to it instead of a real model, so their hooks, MCP servers and skills can be tested deterministically. User docs are in `README.md`. `CLAUDE.md` only imports this file, so edit this file.
+`mockdog` is a scripted mock LLM server (HTTP/SSE). Coding CLIs (Claude Code, Codex CLI, Gemini CLI) talk to it instead of a real model, so their hooks, MCP servers and skills can be tested deterministically. User docs are in `README.md`. `CLAUDE.md` only imports this file, so edit this file.
 
 ## Layout
 
@@ -8,7 +8,7 @@
 |---|---|
 | `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
 | `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
-| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, shared setup in `common/mod.rs`) |
+| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, `gemini_cli_e2e.rs`, `sandbox_e2e.rs`, shared setup in `common/mod.rs`) |
 | `examples/` | sample scenarios, synthetic only |
 | `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |
 
@@ -26,9 +26,10 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 
 ## Facts that are easy to get wrong
 
-- Hook output reaches the model in a different role per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message. Stop hook feedback is a new user message in both. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
+- Hook output reaches the model in a different place per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message, Gemini CLI adds AfterTool `additionalContext` to the `functionResponse` itself. Stop hook feedback (Gemini: AfterAgent `deny`) is a new user message in all three. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
 - Real CLI tests run only in the container from `e2e/Dockerfile` (`scripts/e2e-docker.sh`), with `--network none` and no host mounts besides the read-only repo and two volumes. `Sandbox::command` panics outside the image (`/etc/mockdog-e2e-image`) or when it sees a network interface besides `lo`. The container user is not root, because Claude Code refuses `bypassPermissions` as root. Never push the image: it contains vendor CLIs.
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
+- Gemini puts the model and the stream flag in the URL (`/v1beta/models/{model}:streamGenerateContent`). The server copies them into the body as `model` and `stream` before the engine reads it. Gemini CLI tests pass `-m`: the default `auto` model first sends a classifier request that would use a scripted turn.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off.
 - A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
