@@ -16,7 +16,8 @@ Then `mockdog` checks what the CLI sent back. For example, you can check that th
 | Codex CLI | OpenAI Responses | tested end-to-end (3 tests, Codex CLI 0.178.0) |
 | Gemini CLI | Gemini API | tested end-to-end (3 tests, Gemini CLI 0.74.0) |
 | Antigravity CLI (`agy`) | Gemini API | tested end-to-end (4 tests, Antigravity CLI 1.5.32) |
-| OpenCode, Copilot CLI (BYOK) | Anthropic / OpenAI | should work through a custom provider URL, not tested yet |
+| OpenCode 2 | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages | tested end-to-end (4 tests, OpenCode 2.6.1, one test per protocol plus a hook bridge) |
+| Copilot CLI (BYOK) | Anthropic / OpenAI | should work through a custom provider URL, not tested yet |
 
 ## Quickstart
 
@@ -125,6 +126,41 @@ Notes:
 - A hook decides only through JSON on stdout with exit code 0, for example `{"decision": "deny", "reason": "..."}`. Any other exit code counts as a hook failure and the tool call goes ahead. A Claude Code hook that blocks with `exit 2` blocks nothing here.
 - The shell tool is `run_command`. Its required arguments are `CommandLine`, `toolSummary` and `WaitMsBeforeAsync`.
 
+### OpenCode
+
+OpenCode 2 is the `@opencode/cli` npm package (`opencode-ai` is OpenCode 1). Add a custom provider in `$XDG_CONFIG_HOME/opencode/opencode.jsonc`. The `package` picks the protocol:
+
+```json
+{
+  "model": "mockdog/mock-model",
+  "providers": {
+    "mockdog": {
+      "env": ["MOCKDOG_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:<port>/v1" },
+      "models": { "mock-model": { "name": "Mock model" } }
+    }
+  }
+}
+```
+
+| `package` | Protocol |
+|---|---|
+| `@opencode/ai/providers/openai-compatible` | OpenAI Chat Completions |
+| `@opencode/ai/providers/openai-compatible/responses` | OpenAI Responses |
+| `@opencode/ai/providers/anthropic-compatible` | Anthropic Messages |
+
+```bash
+HOME="$DIR/home" XDG_CONFIG_HOME="$DIR/home/.config" MOCKDOG_API_KEY="dummy" \
+  opencode run --standalone --auto --title mockdog "fix the bug" < /dev/null
+```
+
+Notes:
+- `--standalone` runs a private server for this command. Without it, `opencode run` talks to a background service that outlives the test.
+- `--title` skips the session title request. In a scenario without tool calls, that request would use a scripted turn.
+- The base URL ends in `/v1` for all three packages. OpenCode adds `/chat/completions`, `/responses` or `/messages`.
+- OpenCode has no shell hooks. Hooks are plugins in `$XDG_CONFIG_HOME/opencode/plugins/` or `.opencode/plugins/` (see the next section).
+
 ## Scenario
 
 A scenario is a TOML or JSON file with a list of turns. Each main request from the CLI uses the next turn.
@@ -167,7 +203,7 @@ An unknown field is an error. A typo such as `new_input_contian` fails `mockdog 
 
 ### Side requests
 
-Coding CLIs also send background requests with no tools, for example to generate a session title. When the scenario has tool calls, `mockdog` answers these with `reply_when_no_tools` (default `"ok"`) and does not use a scripted turn for them.
+Coding CLIs also send background requests with no tools, for example to generate a session title. When the scenario has tool calls, `mockdog` answers these with `reply_when_no_tools` (default `"ok"`) and does not use a scripted turn for them. In a scenario without tool calls, `mockdog` cannot tell these requests from the main one. Turn them off in the CLI instead (OpenCode `--title`, Gemini CLI `-m`).
 
 ### Chaos
 
@@ -203,7 +239,17 @@ Each key in `[turns.expect]` is optional. A failed check is stored on the turn a
 | a stop hook that blocks (Stop `exit 2` + stderr, AfterAgent `deny`, `agy` Stop `continue`) | new user message, `Stop hook feedback: ...` | new user message, `<hook_prompt ...>...</hook_prompt>` | new user message with the reason only | new user content with the reason |
 | any hook, `exit 1` + stderr | not sent to the model | not sent to the model | not sent to the model | not sent to the model (tested with `exit 2`, which is also a failure here) |
 
-`new_input_contains` matches the text and ignores the role, so one scenario works for every CLI. Use `new_input_not_contains` to check that a hook stayed silent.
+`new_input_contains` matches the text and ignores the role, so one scenario works for every CLI.
+
+OpenCode 2.6.1 hooks are plugins, so they have no exit codes. A plugin file is a plain object with `id` and `setup(ctx)`:
+
+| Plugin hook | What the model sees |
+|---|---|
+| `ctx.tool.hook("execute.before", ...)` that throws | the call does not run, the error message comes back as the tool result |
+| `ctx.tool.hook("execute.after", ...)` that sets `event.result.content` | the new text instead of the tool output |
+| `ctx.session.hook("experimental.idle", ...)` with `ctx.session.synthetic(...)` | one more request, the text as a user message. The plugin must bound this loop itself |
+
+A plugin can also start a shell hook written for Claude Code: pass the tool call as JSON on stdin and throw the stderr when the hook exits 2. `opencode_plugin_runs_a_shell_hook_and_blocks_on_exit_2` tests this bridge. Use `new_input_not_contains` to check that a hook stayed silent.
 
 ## Requests after the last turn
 
@@ -256,7 +302,7 @@ Expectations still run on the full request in memory. It is never written anywhe
 
 ## Running the end-to-end tests
 
-`cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code, Codex, Gemini CLI or Antigravity CLI run in Docker. You only need Docker, not the CLIs:
+`cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code, Codex, Gemini CLI, Antigravity CLI or OpenCode run in Docker. You only need Docker, not the CLIs:
 
 ```bash
 scripts/e2e-docker.sh                  # all E2E tests
@@ -285,6 +331,10 @@ The tests check this themselves. They stop before the CLI starts if they do not 
 | `agy_pre_tool_use_exit_2_does_not_block` | PreToolUse `exit 2` is a hook failure in `agy`, the command still runs |
 | `agy_post_tool_use_overwrite_result_replaces_output` | PostToolUse `overwriteResult` replaces what the model sees |
 | `agy_stop_continue_adds_one_turn_with_reason` | Stop `continue` adds exactly one turn with the reason, `continuationActive` ends the loop |
+| `opencode_before_hook_throw_blocks_command` | `execute.before` throw stops `rm -rf` (Chat Completions) |
+| `opencode_plugin_runs_a_shell_hook_and_blocks_on_exit_2` | a plugin runs a Claude Code style shell hook and blocks on its `exit 2` (Chat Completions) |
+| `opencode_after_hook_replaces_tool_output` | `execute.after` replaces what the model sees (Responses) |
+| `opencode_idle_hook_adds_one_turn` | `experimental.idle` adds exactly one turn with the synthetic message (Anthropic Messages) |
 | `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
 | `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
 

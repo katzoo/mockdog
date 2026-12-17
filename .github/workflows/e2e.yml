@@ -1,6 +1,6 @@
 name: E2E
 
-# Real Claude Code, Codex, Gemini CLI and Antigravity CLI runs against mockdog, in the same container as local runs
+# Real Claude Code, Codex, Gemini CLI, Antigravity CLI and OpenCode runs against mockdog, in the same container as local runs
 # (scripts/e2e-docker.sh). No secrets: the CLIs get dummy keys and no network.
 
 on:

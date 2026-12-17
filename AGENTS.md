@@ -1,6 +1,6 @@
 # Working in mockdog
 
-`mockdog` is a scripted mock LLM server (HTTP/SSE). Coding CLIs (Claude Code, Codex CLI, Gemini CLI, Antigravity CLI) talk to it instead of a real model, so their hooks, MCP servers and skills can be tested deterministically. User docs are in `README.md`. `CLAUDE.md` only imports this file, so edit this file.
+`mockdog` is a scripted mock LLM server (HTTP/SSE). Coding CLIs (Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, OpenCode) talk to it instead of a real model, so their hooks, MCP servers and skills can be tested deterministically. User docs are in `README.md`. `CLAUDE.md` only imports this file, so edit this file.
 
 ## Layout
 
@@ -8,7 +8,7 @@
 |---|---|
 | `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
 | `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
-| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, `gemini_cli_e2e.rs`, `antigravity_cli_e2e.rs`, `sandbox_e2e.rs`, shared setup in `common/mod.rs`) |
+| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, `gemini_cli_e2e.rs`, `antigravity_cli_e2e.rs`, `opencode_e2e.rs`, `sandbox_e2e.rs`, shared setup in `common/mod.rs`) |
 | `examples/` | sample scenarios, synthetic only |
 | `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |
 
@@ -31,6 +31,7 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
 - Gemini puts the model and the stream flag in the URL (`/v1beta/models/{model}:streamGenerateContent`). The server copies them into the body as `model` and `stream` before the engine reads it. Gemini CLI tests pass `-m`: the default `auto` model first sends a classifier request that would use a scripted turn.
 - Antigravity CLI (`agy`) sends tool results as `functionResponse` parts in a `model` content. A `functionResponse` is tool input whatever its role. Its hooks decide only through JSON with exit 0. `exit 2` does not block. It is closed source: use only its documented settings, never print its prompt or tool descriptions.
+- OpenCode 2 is `@opencode/cli` (`opencode-ai` is OpenCode 1). Its hooks are JS/TS plugins, not shell commands. Tests run `opencode run --standalone --title ...`: without `--standalone` it uses a background service, without `--title` it sends a title request that eats a turn in text-only scenarios.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off.
 - A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
