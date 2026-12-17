@@ -1,3 +1,5 @@
+//! The HTTP server that plays a scenario to a CLI.
+
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -21,6 +23,9 @@ use tokio::sync::oneshot;
 
 type RespBody = BoxBody<Bytes, io::Error>;
 
+/// Handle to the server that [`start_server`] started.
+///
+/// [`shutdown`](Self::shutdown) stops it. When you drop the handle, the server stops new connections too.
 pub struct MockServerHandle {
     addr: SocketAddr,
     engine: Arc<Mutex<ScenarioEngine>>,
@@ -29,18 +34,22 @@ pub struct MockServerHandle {
 }
 
 impl MockServerHandle {
+    /// Address the server listens on. With port 0 it has the port the OS picked.
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
+    /// `http://` URL of the server, for the base URL setting of the CLI.
     pub fn base_url(&self) -> String {
         format!("http://{}", self.addr)
     }
 
+    /// Transcript of every request so far. It keeps names, counts and lengths, never request text.
     pub fn summary(&self) -> TranscriptSummary {
         self.engine.lock().expect("engine mutex poisoned").summary()
     }
 
+    /// Stops new connections and waits until the server task ends.
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -50,6 +59,9 @@ impl MockServerHandle {
 }
 
 /// Returns every scenario verification problem found in `summary`.
+///
+/// An empty list means the CLI used every turn, sent no extra request and passed every check.
+/// `GET /__mockdog/verify` and `mockdog run` report the same list.
 pub fn verify_summary(summary: &TranscriptSummary) -> Vec<String> {
     let mut problems = Vec::new();
     if summary.main_turns_consumed != summary.total_turns_defined {
@@ -69,6 +81,14 @@ pub fn verify_summary(summary: &TranscriptSummary) -> Vec<String> {
     problems
 }
 
+/// Binds `host:port` and serves `scenario` on the current tokio runtime.
+///
+/// Use port 0 to get a free port and read it from [`MockServerHandle::addr`]. The runtime
+/// needs I/O and time enabled.
+///
+/// # Errors
+///
+/// Returns an error when the address cannot be bound.
 pub async fn start_server(
     host: &str,
     port: u16,

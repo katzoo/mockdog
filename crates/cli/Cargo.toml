@@ -15,17 +15,23 @@ exclude = ["tests/**"]
 [[bin]]
 name = "mockdog"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The `mockdog` binary. Tests that only use the library (`mockdog::server`) can turn it off.
+cli = ["dep:clap", "tokio/process", "tokio/signal"]
 
 [dependencies]
 bytes = "1.11"
-clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"], optional = true }
 http = "1.4"
 http-body-util = "0.1"
 hyper = { version = "1.8", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1"] }
 mockdog-core = { path = "../core", version = "0.0.1" }
 serde_json = { workspace = true }
-tokio = { version = "1.50", features = ["macros", "net", "process", "rt", "signal", "sync", "time"] }
+tokio = { version = "1.50", features = ["macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

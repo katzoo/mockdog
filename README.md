@@ -167,6 +167,17 @@ Notes:
 - The base URL ends in `/v1` for all three packages. OpenCode adds `/chat/completions`, `/responses` or `/messages`.
 - OpenCode has no shell hooks. Hooks are plugins in `$XDG_CONFIG_HOME/opencode/plugins/` or `.opencode/plugins/` (see the next section).
 
+### Rust tests
+
+Rust tests can start the server in the test process instead of running the binary. Turn off the default `cli` feature to skip the binary and its dependencies:
+
+```toml
+[dev-dependencies]
+mockdog = { version = "0.1", default-features = false }
+```
+
+`mockdog::server::start_server` returns a handle. Set the CLI's base URL to `handle.base_url()`. After the CLI exits, `verify_summary(&handle.summary())` returns the same problems as `GET /__mockdog/verify`. `parse_scenario` is in `mockdog::mockdog_core`, so one dependency is enough. The crate docs have a full example.
+
 ## Scenario
 
 A scenario is a TOML or JSON file with a list of turns. Each main request from the CLI uses the next turn.
