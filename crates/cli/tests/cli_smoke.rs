@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -33,6 +33,16 @@ impl Drop for TempDir {
 
 fn mockdog() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mockdog"))
+}
+
+/// Kills the child in `Drop`, so a failed assert does not leave the server alive.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -139,15 +149,17 @@ async fn serve_print_port_answers_health_check() {
     )
     .unwrap();
 
-    let mut child = mockdog()
-        .args(["serve", "--port", "0", "--print-port"])
-        .arg(&scenario)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn mockdog serve");
+    let mut child = KillOnDrop(
+        mockdog()
+            .args(["serve", "--port", "0", "--print-port"])
+            .arg(&scenario)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mockdog serve"),
+    );
 
-    let stdout = child.stdout.take().expect("stdout pipe");
+    let stdout = child.0.stdout.take().expect("stdout pipe");
     let mut line = String::new();
     BufReader::new(stdout)
         .read_line(&mut line)
@@ -163,9 +175,6 @@ async fn serve_print_port_answers_health_check() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: serde_json::Value = resp.json().await.expect("health json");
     assert_eq!(body["status"], "ok");
-
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[test]

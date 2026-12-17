@@ -397,8 +397,8 @@ spec_version = 1
 [[turns]]
 id = "slow"
 [turns.chaos]
-ttft_ms = 5
-chunk_delay_ms = 2
+ttft_ms = 20
+chunk_delay_ms = 5
 [turns.reply]
 text = "Streamed with delay."
 
@@ -421,6 +421,7 @@ text = "This response gets cut off mid-stream."
         "messages": [{ "role": "user", "content": "hi" }]
     });
 
+    let started = std::time::Instant::now();
     let slow = client
         .post(format!("{base}/v1/messages"))
         .json(&req)
@@ -430,8 +431,17 @@ text = "This response gets cut off mid-stream."
         .text()
         .await
         .unwrap();
+    let elapsed = started.elapsed();
     assert!(slow.contains("Streamed with delay."));
     assert!(slow.contains("event: message_stop"));
+    // Sleeps never end early, so only the lower bound is safe to check.
+    let frames = slow.matches("event: ").count() as u64;
+    assert!(frames > 1, "body: {slow}");
+    let min = std::time::Duration::from_millis(20 + 5 * (frames - 1));
+    assert!(
+        elapsed >= min,
+        "{frames} frames took {elapsed:?}, expected at least {min:?}"
+    );
 
     // A dropped SSE stream must fail either while starting or while reading the body.
     let dropped = match client
