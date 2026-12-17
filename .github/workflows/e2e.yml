@@ -1,0 +1,23 @@
+name: E2E
+
+# Real Claude Code and Codex CLI runs against mockdog, in the same container as local runs
+# (scripts/e2e-docker.sh). No secrets: the CLIs get dummy keys and no network.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: scripts/e2e-docker.sh

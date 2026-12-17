@@ -55,7 +55,12 @@ impl Sandbox {
 
     /// Base command with a cleared environment: only `PATH` / locale / `TERM` are kept, and
     /// `HOME`, XDG dirs and git config point into the sandbox.
+    ///
+    /// Panics unless the test runs in the E2E image without network (see
+    /// [`assert_in_e2e_image`] and [`assert_network_isolated`]).
     pub fn command(&self, program: &str) -> Command {
+        assert_in_e2e_image();
+        assert_network_isolated();
         let mut cmd = Command::new(program);
         cmd.current_dir(self.repo()).env_clear();
         for key in ["PATH", "LANG", "LC_ALL", "TERM"] {
@@ -78,6 +83,58 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+const OFFLINE_HINT: &str = "E2E tests run a real CLI and must not reach the internet: \
+     only mockdog on loopback. Run them with scripts/e2e-docker.sh";
+
+/// File that only the E2E image has (see `e2e/Dockerfile`).
+pub const E2E_IMAGE_MARKER: &str = "/etc/mockdog-e2e-image";
+
+/// Panics unless this process runs in the container from `e2e/Dockerfile`.
+///
+/// A real CLI reads config from its home, `/etc` and the environment. In the container, none
+/// of that comes from the host.
+pub fn assert_in_e2e_image() {
+    assert!(
+        Path::new(E2E_IMAGE_MARKER).exists(),
+        "E2E tests must not see the host (home, /etc, processes). \
+         Run them with scripts/e2e-docker.sh"
+    );
+}
+
+/// Panics unless this process sees only the loopback interface.
+///
+/// A real CLI must never reach a vendor API, telemetry or update servers from a test. A
+/// network namespace with only `lo` guarantees that even if a base URL setting is wrong.
+pub fn assert_network_isolated() {
+    let dev = fs::read_to_string("/proc/self/net/dev")
+        .unwrap_or_else(|err| panic!("cannot read /proc/self/net/dev ({err}). {OFFLINE_HINT}"));
+    let other = non_loopback_interfaces(&dev);
+    assert!(
+        other.is_empty(),
+        "network interfaces besides `lo` are visible: {other:?}. {OFFLINE_HINT}"
+    );
+}
+
+/// Interface names from `/proc/net/dev` other than `lo`.
+fn non_loopback_interfaces(proc_net_dev: &str) -> Vec<String> {
+    proc_net_dev
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim().to_string())
+        .filter(|name| name != "lo")
+        .collect()
+}
+
+#[test]
+fn only_loopback_counts_as_isolated() {
+    let header = "Inter-|   Receive\n face |bytes    packets\n";
+    let isolated = format!("{header}    lo: 0 0 0 0\n");
+    let online = format!("{header}    lo: 0 0 0 0\n  eth0: 1 2 3 4\nwlan0: 5 6\n");
+    assert!(non_loopback_interfaces(&isolated).is_empty());
+    assert_eq!(non_loopback_interfaces(&online), ["eth0", "wlan0"]);
 }
 
 pub struct Run {

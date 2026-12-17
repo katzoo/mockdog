@@ -18,16 +18,16 @@
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                                       # offline, what CI runs
-cargo test -p mockdog --test claude_code_e2e -- --ignored    # needs `claude` installed
-cargo test -p mockdog --test codex_e2e -- --ignored          # needs `codex` installed
+scripts/e2e-docker.sh                                        # real CLI tests in Docker (pinned CLI versions)
 cargo build -p mockdog-core --target wasm32-unknown-unknown  # core must stay I/O-free
 ```
 
-Run the real CLI tests after any change to the engine, the codecs or expectations. They take about a second.
+Run the real CLI tests after any change to the engine, the codecs or expectations. The tests take a few seconds once the image and the build cache exist.
 
 ## Facts that are easy to get wrong
 
 - Hook output reaches the model in a different role per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message. Stop hook feedback is a new user message in both. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
+- Real CLI tests run only in the container from `e2e/Dockerfile` (`scripts/e2e-docker.sh`), with `--network none` and no host mounts besides the read-only repo and two volumes. `Sandbox::command` panics outside the image (`/etc/mockdog-e2e-image`) or when it sees a network interface besides `lo`. The container user is not root, because Claude Code refuses `bypassPermissions` as root. Never push the image: it contains vendor CLIs.
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off.
@@ -40,7 +40,7 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 2. Run CLI binaries as installed. Never patch them or bundle them into a package.
 3. Use dummy API keys in tests and docs. Never use or store OAuth or subscription tokens. The planned `--record` proxy accepts API keys only.
 4. Never commit or print the system prompt or built-in tool descriptions of a closed-source CLI: not in fixtures, snapshots, test output, docs or issues. Keep test scenarios synthetic. Transcripts and failure messages never contain request text: `RecordedTurn` keeps only `RequestFacts` (names, counts, lengths). Do not add a field that copies request text. Do not derive `Serialize` on `NormalizedRequest`. `transcript_never_contains_request_text_on_any_path` must keep passing. Expectations run on the full request in memory.
-5. Turn off CLI telemetry in tests (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
+5. Run real CLIs only in the E2E container: no network besides loopback to mockdog, nothing from the host besides the repo. Also turn off CLI telemetry in tests (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
 6. No private project names, personal data or local paths outside the repo in code, tests, docs or commit messages.
 
 ## Style

@@ -192,12 +192,17 @@ Expectations still run on the full request in memory. It is never written anywhe
 
 ## Running the end-to-end tests
 
-`cargo test --workspace` runs offline and needs no external tools. If you have `claude` or `codex` installed, you can also run the tests that drive the real CLI. Each one runs in a throwaway directory with a dummy API key:
+`cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code or Codex CLI run in Docker. You only need Docker, not the CLIs:
 
 ```bash
-cargo test -p mockdog --test claude_code_e2e -- --ignored --nocapture
-cargo test -p mockdog --test codex_e2e -- --ignored --nocapture
+scripts/e2e-docker.sh                  # all E2E tests
+scripts/e2e-docker.sh stop_hook        # only tests with "stop_hook" in the name
+CODEX_VERSION=0.177.0 scripts/e2e-docker.sh   # another pinned CLI version
 ```
+
+The script builds an image from `e2e/Dockerfile` with pinned CLI versions, builds the tests with network access, then runs them with `--network none`. The container gets the repo (read-only) and two volumes for the cargo cache and build output. It gets no host home, no host `/etc` and no host processes, so a CLI cannot pick up your settings, managed policies or credentials. The CLI can reach mockdog on `127.0.0.1` and nothing else, so a wrong base URL setting fails the test instead of calling a real API.
+
+The tests check this themselves. They stop before the CLI starts if they do not run in the E2E image or if any network interface besides `lo` is visible. `sandbox_e2e` fails on any mount from the host besides the repo and the two volumes. The same script runs in GitHub Actions (`.github/workflows/e2e.yml`). The image is never pushed to a registry, because it contains vendor CLIs.
 
 | Test | Checks |
 |---|---|
@@ -209,6 +214,8 @@ cargo test -p mockdog --test codex_e2e -- --ignored --nocapture
 | `codex_delivers_additional_context_and_drops_exit_1_output` | the same channel check for Codex, with `exec_command` output as `function_call_output` |
 | `codex_pre_tool_use_hook_blocks_command` | PreToolUse `exit 2` stops `rm -rf` and returns the reason |
 | `codex_stop_hook_block_adds_one_turn_with_feedback` | Stop `exit 2` adds one turn with a `<hook_prompt>` message |
+| `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
+| `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
 
 The test hooks run as `sh <path>`, not as executable files. `/dev/shm` and many temp directories are mounted `noexec`. A hook that cannot start fails silently in the CLI.
 
