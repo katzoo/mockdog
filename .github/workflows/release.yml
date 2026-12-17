@@ -52,7 +52,7 @@ jobs:
           node-version: 24
 
       - name: Build release binary
-        run: cargo build --release --package mockdog --target ${{ matrix.target }}
+        run: cargo build --locked --release --package mockdog --target ${{ matrix.target }}
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
