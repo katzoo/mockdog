@@ -29,3 +29,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build -p mockdog-core --target wasm32-unknown-unknown
+      - run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo publish --workspace --dry-run
+
+  msrv:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.88
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: msrv-1.88
+
+      - run: cargo check --workspace --all-targets

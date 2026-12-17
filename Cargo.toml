@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/katzoo/mockdog"
 homepage = "https://github.com/katzoo/mockdog"
 authors = ["katzoo"]
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

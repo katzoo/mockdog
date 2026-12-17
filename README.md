@@ -199,7 +199,7 @@ last_tool_result_is_error = true
 text = "Understood, the hook blocked the edit."
 ```
 
-More examples are in `examples/`.
+More examples are in `examples/`. The JSON Schema for `spec_version = 1` is in `crates/core/schema/scenario.v1.schema.json` (and bundled in the npm package).
 
 An unknown field is an error. A typo such as `new_input_contian` fails `mockdog validate` instead of turning the check off without a word.
 

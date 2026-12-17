@@ -31,7 +31,8 @@
   "files": [
     "bin",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "scenario.v1.schema.json"
   ],
   "engines": {
     "node": ">=18"

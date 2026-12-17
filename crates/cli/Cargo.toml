@@ -8,8 +8,10 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
+readme = "../../README.md"
 keywords = ["llm", "mock", "ai-agents", "sse", "testing"]
 categories = ["development-tools::testing", "command-line-utilities"]
+exclude = ["tests/**"]
 
 [[bin]]
 name = "mockdog"
@@ -23,12 +25,16 @@ http = "1.4"
 http-body-util = "0.1"
 hyper = { version = "1.8", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1"] }
-mockdog-core = { path = "../core" }
+mockdog-core = { path = "../core", version = "0.0.1" }
 serde_json = "1.0"
 tokio = { version = "1.50", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ binary-ext }"
+pkg-fmt = "bin"
 
 [lints]
 workspace = true
