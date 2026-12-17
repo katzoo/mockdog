@@ -1,8 +1,7 @@
 use bytes::Bytes;
-use futures_util::stream;
 use http::{Method, Request, Response, StatusCode, header};
-use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
-use hyper::body::{Frame, Incoming};
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -10,9 +9,12 @@ use mockdog_core::{Protocol, Scenario, ScenarioEngine, TranscriptSummary, WireRe
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -84,6 +86,7 @@ pub async fn start_server(
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
                     let Ok((stream, _peer)) = accepted else { continue };
+                    let _ = stream.set_nodelay(true);
                     let io = TokioIo::new(stream);
                     let engine_for_conn = Arc::clone(&engine_clone);
                     tokio::spawn(async move {
@@ -310,42 +313,80 @@ fn json_response(
     builder.body(full).expect("valid json response")
 }
 
+struct SseBody {
+    frames: std::vec::IntoIter<mockdog_core::SseFrame>,
+    index: usize,
+    drop_after: Option<usize>,
+    ttft_ms: u64,
+    chunk_delay_ms: u64,
+    pending: Option<(Pin<Box<tokio::time::Sleep>>, mockdog_core::SseFrame)>,
+}
+
+impl Body for SseBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+
+        if let Some((sleep, _)) = this.pending.as_mut() {
+            if sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            let (_, frame) = this.pending.take().expect("checked above");
+            return Poll::Ready(Some(Ok(Frame::data(Bytes::from(frame.encode())))));
+        }
+
+        let Some(frame) = this.frames.next() else {
+            return Poll::Ready(None);
+        };
+        let idx = this.index;
+        this.index += 1;
+
+        if let Some(limit) = this.drop_after
+            && idx >= limit
+        {
+            return Poll::Ready(Some(Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "mockdog chaos drop_after_chunks triggered",
+            ))));
+        }
+
+        let delay_ms = if idx == 0 {
+            this.ttft_ms
+        } else {
+            this.chunk_delay_ms
+        };
+        if delay_ms > 0 {
+            let mut sleep = Box::pin(tokio::time::sleep(Duration::from_millis(delay_ms)));
+            if sleep.as_mut().poll(cx).is_pending() {
+                this.pending = Some((sleep, frame));
+                return Poll::Pending;
+            }
+        }
+
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(frame.encode())))))
+    }
+}
+
 fn sse_response(
     status: u16,
     frames: Vec<mockdog_core::SseFrame>,
     chaos: mockdog_core::ChaosConfig,
 ) -> Response<RespBody> {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-    let drop_after = chaos.drop_after_chunks;
-    let ttft_ms = chaos.ttft_ms;
-    let chunk_delay_ms = chaos.chunk_delay_ms;
-
-    let stream = stream::unfold(
-        (frames.into_iter().enumerate(), true),
-        move |(mut iter, is_first)| async move {
-            let (idx, frame) = iter.next()?;
-            if let Some(limit) = drop_after
-                && idx >= limit
-            {
-                return Some((
-                    Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "mockdog chaos drop_after_chunks triggered",
-                    )),
-                    (iter, false),
-                ));
-            }
-            if is_first && ttft_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(ttft_ms)).await;
-            } else if !is_first && chunk_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(chunk_delay_ms)).await;
-            }
-            let encoded = frame.encode();
-            Some((Ok(Frame::data(Bytes::from(encoded))), (iter, false)))
-        },
-    );
-
-    let body = StreamBody::new(stream).boxed();
+    let body = SseBody {
+        frames: frames.into_iter(),
+        index: 0,
+        drop_after: chaos.drop_after_chunks,
+        ttft_ms: chaos.ttft_ms,
+        chunk_delay_ms: chaos.chunk_delay_ms,
+        pending: None,
+    }
+    .boxed();
     Response::builder()
         .status(code)
         .header(header::CONTENT_TYPE, "text/event-stream")

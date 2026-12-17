@@ -388,3 +388,65 @@ text = "Done."
     }
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn sse_chaos_delay_and_drop_after_chunks() {
+    let raw = r#"
+spec_version = 1
+
+[[turns]]
+id = "slow"
+[turns.chaos]
+ttft_ms = 5
+chunk_delay_ms = 2
+[turns.reply]
+text = "Streamed with delay."
+
+[[turns]]
+id = "dropped"
+[turns.chaos]
+drop_after_chunks = 2
+[turns.reply]
+text = "This response gets cut off mid-stream."
+"#;
+    let scenario = parse_scenario(raw, ScenarioFormat::Toml).expect("valid scenario");
+    let handle = start_server("127.0.0.1", 0, scenario)
+        .await
+        .expect("start server");
+    let client = reqwest::Client::new();
+    let base = handle.base_url();
+    let req = json!({
+        "model": "claude-sonnet-4-6",
+        "stream": true,
+        "messages": [{ "role": "user", "content": "hi" }]
+    });
+
+    let slow = client
+        .post(format!("{base}/v1/messages"))
+        .json(&req)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(slow.contains("Streamed with delay."));
+    assert!(slow.contains("event: message_stop"));
+
+    // A dropped SSE stream must fail either while starting or while reading the body.
+    let dropped = match client
+        .post(format!("{base}/v1/messages"))
+        .json(&req)
+        .send()
+        .await
+    {
+        Ok(resp) => resp.text().await,
+        Err(err) => Err(err),
+    };
+    assert!(
+        dropped.is_err(),
+        "drop_after_chunks must abort the SSE stream, got: {dropped:?}"
+    );
+
+    handle.shutdown().await;
+}
