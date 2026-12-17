@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Scenario",
+  "description": "Scripted multi-turn conversation played back by `ScenarioEngine`.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "description": "Optional scenario label shown in validation output and transcripts.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "side_requests": {
+      "description": "Policy for background requests sent without tool definitions.",
+      "$ref": "#/$defs/SideRequestPolicy",
+      "default": {
+        "reply_when_no_tools": "ok"
+      }
+    },
+    "spec_version": {
+      "description": "Schema version. Must be `1`.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "turns": {
+      "description": "Ordered list of scripted model turns.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Turn"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "spec_version",
+    "turns"
+  ],
+  "$defs": {
+    "ChaosConfig": {
+      "description": "Fault injection and timing settings for a single turn.",
+      "type": "object",
+      "properties": {
+        "chunk_delay_ms": {
+          "description": "Delay in milliseconds between subsequent SSE chunks.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
+        "drop_after_chunks": {
+          "description": "Abort the SSE stream after sending this many frames.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "default": null,
+          "minimum": 0
+        },
+        "fail_once_status": {
+          "description": "HTTP status (`400..=599`) returned on the first attempt without consuming the turn.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "retry_after_secs": {
+          "description": "Value for the `retry-after` header on a `fail_once_status` response.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "ttft_ms": {
+          "description": "Delay in milliseconds before sending the first SSE chunk.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SideRequestPolicy": {
+      "description": "How the engine handles background requests that carry no tool definitions.",
+      "type": "object",
+      "properties": {
+        "reply_when_no_tools": {
+          "description": "Reply returned to background requests without tools (for example session title\nor classifier calls) without consuming a main scripted turn.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "ok"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ToolCall": {
+      "description": "One tool call emitted in a turn reply.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Tool call identifier sent to the harness and echoed back in the tool result.",
+          "type": "string"
+        },
+        "input": {
+          "description": "JSON object passed as tool arguments.",
+          "default": {}
+        },
+        "name": {
+          "description": "Tool name expected by the harness (for example `Bash` or `exec_command`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "Turn": {
+      "description": "One scripted turn in a scenario.",
+      "type": "object",
+      "properties": {
+        "chaos": {
+          "description": "Optional latency, error or stream drop settings for this turn.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChaosConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expect": {
+          "description": "Assertions checked against the incoming request before sending the reply.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnExpect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "description": "Unique identifier for this turn within the scenario.",
+          "type": "string"
+        },
+        "reply": {
+          "description": "Model reply returned when this turn runs.",
+          "$ref": "#/$defs/TurnReply"
+        },
+        "when": {
+          "description": "Request filter for out-of-order turns (such as subagent calls). Without it,\nthe turn takes the next unmatched request in scenario order.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnMatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reply"
+      ]
+    },
+    "TurnExpect": {
+      "description": "Assertions checked against the incoming request for a turn.",
+      "type": "object",
+      "properties": {
+        "last_tool_result_contains": {
+          "description": "The last tool result text must contain this substring.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "last_tool_result_is_error": {
+          "description": "The last tool result error flag must match this boolean.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "last_tool_use_id": {
+          "description": "The last tool result must answer this tool call id.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "new_input_contains": {
+          "description": "Everything the harness appended since the model's last output (tool results, user\ntext, `system` / `developer` messages) must contain this text. Use it to check that\nhook output (`additionalContext`, Stop hook feedback) reached the model.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "new_input_not_contains": {
+          "description": "Opposite of `new_input_contains`: use it to check that a hook stayed silent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "user_prompt_contains": {
+          "description": "The last user message text must contain this substring.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "TurnMatch": {
+      "description": "Request features a `when` turn waits for.",
+      "type": "object",
+      "properties": {
+        "first_user_contains": {
+          "description": "The first user message of the conversation contains this text. A subagent's\nconversation starts with the prompt the main agent wrote for it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "TurnReply": {
+      "description": "Assistant text and tool calls returned for a turn.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "description": "Plain assistant text returned to the harness.",
+          "type": "string",
+          "default": ""
+        },
+        "tool_calls": {
+          "description": "Tool calls emitted by the scripted model.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

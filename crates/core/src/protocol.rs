@@ -3,12 +3,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 
+/// Wire protocol spoken on a model endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Protocol {
+    /// Anthropic Messages API (`/v1/messages`).
     AnthropicMessages,
+    /// OpenAI Responses API (`/v1/responses`).
     OpenAiResponses,
+    /// OpenAI Chat Completions API (`/v1/chat/completions`).
     OpenAiChat,
     /// Gemini API `generateContent` and `streamGenerateContent`. The model and the stream flag
     /// come from the URL, so the server copies them into the body as `model` and `stream`.
@@ -19,10 +23,10 @@ pub enum Protocol {
 /// `Debug` prints lengths only. The engine uses it to match turns, and it never reaches a
 /// transcript or a log.
 #[derive(Clone, PartialEq, Eq)]
-pub struct NormalizedToolResult {
-    pub tool_use_id: Option<String>,
-    pub is_error: bool,
-    pub content: String,
+pub(crate) struct NormalizedToolResult {
+    pub(crate) tool_use_id: Option<String>,
+    pub(crate) is_error: bool,
+    pub(crate) content: String,
 }
 
 /// What the engine reads from a request to match turns and check expectations.
@@ -32,23 +36,23 @@ pub struct NormalizedToolResult {
 /// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths, and
 /// `Debug` prints lengths instead of text.
 #[derive(Clone, PartialEq, Eq)]
-pub struct NormalizedRequest {
-    pub protocol: Protocol,
-    pub model: String,
-    pub stream: bool,
-    pub has_tools: bool,
-    pub tool_names: Vec<String>,
-    pub last_user_text: Option<String>,
+pub(crate) struct NormalizedRequest {
+    pub(crate) protocol: Protocol,
+    pub(crate) model: String,
+    pub(crate) stream: bool,
+    pub(crate) has_tools: bool,
+    pub(crate) tool_names: Vec<String>,
+    pub(crate) last_user_text: Option<String>,
     /// Text of the first user message in the conversation. A subagent's conversation starts
     /// with the prompt the main agent wrote for it.
-    pub first_user_text: Option<String>,
-    pub last_tool_result: Option<NormalizedToolResult>,
+    pub(crate) first_user_text: Option<String>,
+    pub(crate) last_tool_result: Option<NormalizedToolResult>,
     /// Text of everything the harness appended after the model's last output: tool results,
     /// user text and `system` / `developer` messages. Hook output lands here (for example
     /// `additionalContext` or Stop hook feedback), whichever role the harness puts it in.
-    pub new_input_text: String,
+    pub(crate) new_input_text: String,
     /// Kind and length of each part of `new_input_text`, without the text.
-    pub new_input_parts: Vec<InputPart>,
+    pub(crate) new_input_parts: Vec<InputPart>,
 }
 
 fn char_count(text: &str) -> usize {
@@ -92,10 +96,15 @@ impl fmt::Debug for NormalizedRequest {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InputKind {
+    /// User message text.
     User,
+    /// System message injected by the harness.
     System,
+    /// Developer message injected by the harness.
     Developer,
+    /// Tool result or function response.
     ToolResult,
+    /// Any other role or item kind.
     Other,
 }
 
@@ -123,8 +132,11 @@ impl InputKind {
 
 /// One part of the new input: its kind and length in characters, never its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InputPart {
+    /// Message role or item kind.
     pub kind: InputKind,
+    /// Character count of the part text.
     pub chars: usize,
 }
 
@@ -138,7 +150,7 @@ impl InputPart {
 }
 
 /// Short text like `tool_result 12 chars, system 40 chars` for failure messages.
-pub fn describe_input_parts(parts: &[InputPart]) -> String {
+pub(crate) fn describe_input_parts(parts: &[InputPart]) -> String {
     if parts.is_empty() {
         return "nothing".to_string();
     }
@@ -149,13 +161,18 @@ pub fn describe_input_parts(parts: &[InputPart]) -> String {
         .join(", ")
 }
 
+/// One Server-Sent Events frame encoded on a streaming response.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SseFrame {
+    /// Optional SSE `event:` line.
     pub event: Option<String>,
+    /// Payload written to the SSE `data:` line.
     pub data: String,
 }
 
 impl SseFrame {
+    /// Encodes the frame into wire SSE text ending with a blank line.
     pub fn encode(&self) -> String {
         match &self.event {
             Some(ev) => format!("event: {ev}\ndata: {}\n\n", self.data),
@@ -164,21 +181,31 @@ impl SseFrame {
     }
 }
 
+/// Protocol-encoded HTTP response produced by [`crate::ScenarioEngine`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum WireResponse {
+    /// Non-streaming JSON response.
     Json {
+        /// HTTP status code.
         status: u16,
+        /// Additional HTTP response headers.
         headers: Vec<(String, String)>,
+        /// JSON response body.
         body: Value,
     },
+    /// Streaming Server-Sent Events response.
     Sse {
+        /// HTTP status code.
         status: u16,
+        /// Ordered SSE frames to emit.
         frames: Vec<SseFrame>,
+        /// Timing and drop settings applied while streaming.
         chaos: ChaosConfig,
     },
 }
 
-pub fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest {
+pub(crate) fn normalize_request(protocol: Protocol, body: &Value) -> NormalizedRequest {
     let model = body
         .get("model")
         .and_then(Value::as_str)
@@ -636,7 +663,7 @@ fn flatten_content_value(value: Option<&Value>) -> String {
     }
 }
 
-pub fn encode_reply(
+pub(crate) fn encode_reply(
     req: &NormalizedRequest,
     reply: &TurnReply,
     turn_seq: usize,
@@ -650,7 +677,7 @@ pub fn encode_reply(
     }
 }
 
-pub fn encode_error(
+pub(crate) fn encode_error(
     protocol: Protocol,
     status: u16,
     retry_after_secs: Option<u64>,

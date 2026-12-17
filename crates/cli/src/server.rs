@@ -278,6 +278,11 @@ async fn handle_request_with(
             frames,
             chaos,
         } => sse_response(status, frames, chaos),
+        other => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &[],
+            &json!({ "error": format!("mockdog: unsupported wire response variant: {other:?}") }),
+        ),
     }
 }
 

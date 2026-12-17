@@ -10,14 +10,23 @@ use std::collections::{BTreeMap, HashSet};
 /// Text sent back for a main-loop request that arrives after every scripted turn was used.
 pub const UNEXPECTED_REQUEST_REPLY: &str = "mockdog: no scripted turn left for this request.";
 
+/// Metadata recorded for one handled request in a [`TranscriptSummary`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RecordedTurn {
+    /// One-based request sequence number.
     pub seq: usize,
+    /// Matched scripted turn id, or `None` for side and unexpected requests.
     pub turn_id: Option<String>,
+    /// True when the side-request router answered this request without consuming a turn.
     pub is_side_request: bool,
+    /// Wire protocol used by the request.
     pub protocol: Protocol,
+    /// Safe allowlisted facts about the request (no request text).
     pub request: RequestFacts,
+    /// Expectation failure messages recorded for this request.
     pub expectation_failures: Vec<String>,
+    /// HTTP status injected by `fail_once_status`, if any.
     pub injected_error_status: Option<u16>,
     /// The request arrived after every scripted turn was used.
     #[serde(default)]
@@ -32,21 +41,29 @@ pub struct RecordedTurn {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RequestFacts {
+    /// Model name sent by the harness.
     pub model: String,
+    /// Whether the harness asked for a streaming response.
     pub stream: bool,
+    /// Tool names declared in the request.
     pub tool_names: Vec<String>,
     /// Header names only, lowercase and sorted. Values are never kept.
     pub header_names: Vec<String>,
     /// Kind and length of each part the harness added after the model's last output.
     pub new_input: Vec<InputPart>,
+    /// Safe metadata for the last tool result in the request, if present.
     pub last_tool_result: Option<ToolResultFacts>,
 }
 
+/// Safe metadata for the last tool result in a request (no content text).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ToolResultFacts {
+    /// Tool call id echoed back by the harness.
     pub tool_use_id: Option<String>,
+    /// Whether the harness marked the tool result as an error.
     pub is_error: bool,
+    /// Character count of the tool result text.
     pub chars: usize,
 }
 
@@ -71,26 +88,43 @@ impl RequestFacts {
     }
 }
 
+/// Aggregate transcript returned by [`ScenarioEngine::summary`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct TranscriptSummary {
+    /// Optional name from the scenario file.
     pub scenario_name: Option<String>,
+    /// Total number of turns defined in the scenario.
     pub total_turns_defined: usize,
+    /// Number of scripted turns consumed so far.
     pub main_turns_consumed: usize,
+    /// Number of background side requests answered without consuming a turn.
     pub side_requests_handled: usize,
+    /// Number of requests that arrived with no unused matching turn left.
     pub unexpected_requests: usize,
+    /// True when every recorded turn passed all expectations and no unexpected request arrived.
     pub all_expectations_passed: bool,
+    /// Ordered list of recorded requests.
     pub records: Vec<RecordedTurn>,
 }
 
+/// Result returned by [`ScenarioEngine::handle_request`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct EngineOutcome {
+    /// Wire response to send back to the harness.
     pub wire: WireResponse,
+    /// Matched scripted turn id, or `None` for side and unexpected requests.
     pub turn_id: Option<String>,
+    /// True when the side-request router answered this request.
     pub is_side_request: bool,
+    /// True when no unused scripted turn matched this request.
     pub is_unexpected: bool,
+    /// Expectation failure messages produced for this request.
     pub expectation_failures: Vec<String>,
 }
 
+/// Stateful, I/O-free playback engine for a single [`Scenario`].
 pub struct ScenarioEngine {
     scenario: Scenario,
     /// Which scripted turns a request has used.
@@ -103,6 +137,7 @@ pub struct ScenarioEngine {
 }
 
 impl ScenarioEngine {
+    /// Creates a new engine positioned before the first turn of `scenario`.
     pub fn new(scenario: Scenario) -> Self {
         let consumed = vec![false; scenario.turns.len()];
         Self {
@@ -116,6 +151,7 @@ impl ScenarioEngine {
         }
     }
 
+    /// Processes one incoming model request and returns the encoded wire response.
     pub fn handle_request(
         &mut self,
         protocol: Protocol,
@@ -248,6 +284,7 @@ impl ScenarioEngine {
         }
     }
 
+    /// Returns the current transcript summary without request text.
     pub fn summary(&self) -> TranscriptSummary {
         let all_expectations_passed = self
             .records
@@ -907,5 +944,98 @@ text = "main"
             again.is_unexpected,
             "the `when` turn must not take a main request"
         );
+    }
+
+    #[test]
+    fn side_request_router_handles_toolless_calls_in_every_protocol() {
+        let raw = r#"
+spec_version = 1
+
+[side_requests]
+reply_when_no_tools = "side-ok"
+
+[[turns]]
+id = "t1"
+[[turns.reply.tool_calls]]
+id = "call_1"
+name = "Bash"
+input = { command = "echo hi" }
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let headers = BTreeMap::new();
+
+        let cases = [
+            (
+                Protocol::AnthropicMessages,
+                json!({ "model": "m", "messages": [{ "role": "user", "content": "title?" }] }),
+            ),
+            (
+                Protocol::OpenAiResponses,
+                json!({ "model": "m", "tools": [], "input": [{ "role": "user", "content": "title?" }] }),
+            ),
+            (
+                Protocol::OpenAiChat,
+                json!({ "model": "m", "messages": [{ "role": "user", "content": "title?" }] }),
+            ),
+            (
+                Protocol::GeminiGenerateContent,
+                json!({ "model": "m", "contents": [{ "role": "user", "parts": [{ "text": "classify" }] }] }),
+            ),
+        ];
+
+        for (protocol, body) in cases {
+            let out = engine.handle_request(protocol, &headers, &body);
+            assert!(
+                out.is_side_request,
+                "expected side request for {protocol:?}"
+            );
+            assert_eq!(out.turn_id, None);
+            assert!(!out.is_unexpected);
+        }
+
+        let summary = engine.summary();
+        assert_eq!(summary.side_requests_handled, 4);
+        assert_eq!(summary.main_turns_consumed, 0);
+        assert_eq!(summary.unexpected_requests, 0);
+    }
+
+    #[test]
+    fn side_request_router_keeps_toolless_requests_in_text_only_scenarios() {
+        let raw = r#"
+spec_version = 1
+
+[[turns]]
+id = "only-text"
+[turns.reply]
+text = "Hello."
+"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let req = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
+        let out = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert!(!out.is_side_request);
+        assert_eq!(out.turn_id.as_deref(), Some("only-text"));
+        assert_eq!(engine.summary().main_turns_consumed, 1);
+    }
+
+    #[test]
+    fn side_request_router_can_be_disabled_via_null_reply() {
+        let raw = r#"{
+            "spec_version": 1,
+            "side_requests": { "reply_when_no_tools": null },
+            "turns": [{
+                "id": "t1",
+                "reply": { "tool_calls": [{ "id": "c1", "name": "Bash", "input": {} }] }
+            }]
+        }"#;
+        let scenario = parse_scenario(raw, ScenarioFormat::Json).unwrap();
+        let mut engine = ScenarioEngine::new(scenario);
+        let req = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
+        let out = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert!(!out.is_side_request);
+        assert_eq!(out.turn_id.as_deref(), Some("t1"));
+        assert_eq!(engine.summary().side_requests_handled, 0);
+        assert_eq!(engine.summary().main_turns_consumed, 1);
     }
 }
