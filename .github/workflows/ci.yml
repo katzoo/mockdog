@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs it on the tagged commit before it builds anything.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always

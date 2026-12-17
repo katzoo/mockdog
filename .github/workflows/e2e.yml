@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - Cargo.toml
+      - Cargo.lock
       - crates/**
       - e2e/**
       - scripts/e2e-docker.sh
@@ -15,10 +16,13 @@ on:
   pull_request:
     paths:
       - Cargo.toml
+      - Cargo.lock
       - crates/**
       - e2e/**
       - scripts/e2e-docker.sh
       - .github/workflows/e2e.yml
+  # release.yml runs it on the tagged commit before it builds anything.
+  workflow_call:
   schedule:
     - cron: "0 4 * * *"
   workflow_dispatch:
