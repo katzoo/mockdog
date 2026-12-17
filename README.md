@@ -249,7 +249,7 @@ OpenCode 2.6.1 hooks are plugins, so they have no exit codes. A plugin file is a
 | `ctx.tool.hook("execute.after", ...)` that sets `event.result.content` | the new text instead of the tool output |
 | `ctx.session.hook("experimental.idle", ...)` with `ctx.session.synthetic(...)` | one more request, the text as a user message. The plugin must bound this loop itself |
 
-A plugin can also run shell hooks written for Claude Code. `crates/cli/tests/fixtures/opencode-claude-hooks-bridge.js` is a reference bridge: it reads `.claude/settings.json` and maps OpenCode tool names and input fields to Claude Code's (`shell` to `Bash`, `path` to `file_path`, `oldString` to `old_string`). It turns `exit 2`, `permissionDecision: deny`, `additionalContext` and Stop blocks into what OpenCode allows. `hook_bridge_e2e.rs` runs the same hooks and checks in Claude Code and in OpenCode with the bridge. It expects the same result in both.
+A plugin can also run shell hooks written for Claude Code. `crates/cli/tests/fixtures/opencode-claude-hooks-bridge.js` is a reference bridge: it reads `.claude/settings.json` and maps OpenCode tool names and input fields to Claude Code's (`shell` to `Bash`, `path` to `file_path`, `oldString` to `old_string`). It turns `exit 2`, `permissionDecision: deny`, `additionalContext` and Stop blocks into what OpenCode allows. The "OpenCode + Claude hooks bridge" column of the conformance matrix runs the same hooks and checks as the Claude Code column.
 
 ## Requests after the last turn
 
@@ -300,6 +300,57 @@ A CLI can put its own prompt anywhere: in the system field, in extra user messag
 
 Expectations still run on the full request in memory. It is never written anywhere.
 
+## Hook conformance across CLIs
+
+The same hook, described once, runs in every CLI that supports it (`crates/cli/tests/conformance_e2e.rs`). Each adapter turns it into that CLI's own config. The model is the same scripted scenario everywhere, so a different result comes from the CLI. Every "yes" and "differs" cell is a test that runs the real CLI.
+
+<!-- conformance-matrix:start -->
+| Case | Claude Code | Codex | Gemini CLI | Antigravity CLI | OpenCode plugin | OpenCode + Claude hooks bridge |
+|---|---|---|---|---|---|---|
+| Shell tool call and its result (`shell_round_trip`) | yes | yes | yes | yes | yes | yes |
+| Block a shell command before it runs (each harness's own way) (`block_shell_native`) | yes | yes | yes | yes | yes | yes |
+| `exit 2` from a pre-tool hook blocks (`block_shell_exit_2`) | yes | yes | yes | differs (1) | no (2) | yes |
+| JSON `deny` decision blocks (`block_shell_json`) | yes | yes | yes | yes | no (3) | yes |
+| Rewrite a tool call before it runs (`rewrite_shell_input`) | yes | yes | yes | yes | yes | yes |
+| A hook that exits 1 neither blocks nor reaches the model (`exit_1_is_silent`) | yes | yes | yes | yes | no (4) | yes |
+| Add context for the model after a tool (`context_after_shell`) | yes | yes | yes | no (5) | yes | yes |
+| Replace the tool output the model sees (`replace_shell_output`) | no (6) | not tested (7) | not tested (8) | yes | yes | no (9) |
+| Add context when the prompt is submitted (`context_on_prompt`) | yes | yes | yes | differs (10) | differs (11) | no (12) |
+| Add context when the session starts (`context_on_session_start`) | yes | yes | yes | yes | no (13) | no (14) |
+| A stop hook that blocks once adds exactly one turn (`stop_blocks_once`) | yes | yes | yes | yes | yes | yes |
+| A stop hook that passes adds no turn (`stop_pass_adds_no_turn`) | yes | yes | yes | yes | yes | yes |
+| Guard on the path of a written file (`guard_write_path`) | yes | no (15) | yes | yes | yes | yes |
+| Guard on the new text of a file edit (`guard_edit_content`) | yes | no (16) | yes | not tested (17) | yes | yes |
+| Read, then edit a file. The post-tool hook gets the edit (`edit_applies_and_post_hook_sees_it`) | yes | no (18) | yes | not tested (19) | yes | yes |
+| Pre-tool hook input names the tool and its input (`pre_tool_payload_fields`) | yes | yes | yes | differs (20) | differs (21) | yes |
+| Session end hook runs (`session_end_runs`) | yes | yes | yes | no (22) | no (23) | no (24) |
+
+1. `exit 2` counts as a hook failure. The command runs and the stderr does not reach the model.
+2. plugins have no exit codes. They throw instead (see `block_shell_native`).
+3. plugins have no JSON output. They throw instead (see `block_shell_native`).
+4. plugins have no exit codes.
+5. no `additionalContext` after a tool. `overwriteResult` replaces the output instead (see `replace_shell_output`).
+6. the Claude Code contract replaces only MCP tool output (`updatedMCPToolOutput`).
+7. no documented way to replace built-in tool output.
+8. no documented way to replace built-in tool output.
+9. the Claude Code contract replaces only MCP tool output (`updatedMCPToolOutput`).
+10. no prompt event. `PreInvocation` adds the text before each model call.
+11. no prompt hook that adds context. `experimental.step` adds a message on the first step.
+12. the bridge does not map `UserPromptSubmit` yet.
+13. no session start hook.
+14. OpenCode has no session start hook.
+15. files change through `apply_patch` or the shell.
+16. files change through `apply_patch` or the shell.
+17. `edit_file` takes a list of edits.
+18. files change through `apply_patch` or the shell.
+19. `edit_file` takes a list of edits.
+20. camelCase fields: `hookEventName`, `toolCall.name`, `toolCall.args`.
+21. plugins get a JS event (`event.tool`, `event.input`), not JSON on stdin.
+22. no session end hook.
+23. OpenCode has no session end hook.
+24. OpenCode has no session end hook.
+<!-- conformance-matrix:end -->
+
 ## Running the end-to-end tests
 
 `cargo test --workspace` runs offline and needs no external tools. The tests that drive a real Claude Code, Codex, Gemini CLI, Antigravity CLI or OpenCode run in Docker. You only need Docker, not the CLIs:
@@ -314,34 +365,11 @@ The script builds an image from `e2e/Dockerfile` with pinned CLI versions, build
 
 The tests check this themselves. They stop before the CLI starts if they do not run in the E2E image or if any network interface besides `lo` is visible. `sandbox_e2e` fails on any mount from the host besides the repo and the two volumes. The same script runs in GitHub Actions (`.github/workflows/e2e.yml`). The image is never pushed to a registry, because it contains vendor CLIs.
 
-| Test | Checks |
+| Test file | Checks |
 |---|---|
-| `claude_code_runs_pre_tool_use_hook_and_blocks_edit` | PreToolUse `exit 2` blocks `Edit`, the file stays untouched, the reason comes back as an error `tool_result` |
-| `claude_code_applies_edit_and_runs_post_tool_use_hook` | `Read` then `Edit` changes the file on disk and fires PostToolUse |
-| `claude_code_delivers_additional_context_and_drops_exit_1_output` | `additionalContext` reaches the model, stderr of a hook that exits 1 does not |
-| `claude_code_stop_hook_block_adds_one_turn_with_feedback` | Stop `exit 2` adds exactly one turn with the feedback, `stop_hook_active` ends the loop |
-| `claude_code_passing_stop_hook_adds_no_turn` | a passing Stop hook adds no request |
-| `codex_delivers_additional_context_and_drops_exit_1_output` | the same channel check for Codex, with `exec_command` output as `function_call_output` |
-| `codex_pre_tool_use_hook_blocks_command` | PreToolUse `exit 2` stops `rm -rf` and returns the reason |
-| `codex_stop_hook_block_adds_one_turn_with_feedback` | Stop `exit 2` adds one turn with a `<hook_prompt>` message |
-| `gemini_before_tool_hook_blocks_command` | BeforeTool `exit 2` stops `rm -rf` and returns the reason in the `functionResponse` |
-| `gemini_after_tool_context_lands_in_tool_result_and_drops_exit_1_output` | AfterTool `additionalContext` is added to the tool result, stderr of a hook that exits 1 is not |
-| `gemini_after_agent_deny_adds_one_turn_with_reason` | AfterAgent `deny` adds exactly one turn with the reason, `stop_hook_active` ends the loop |
-| `agy_pre_tool_use_deny_blocks_command` | PreToolUse `{"decision":"deny"}` stops the command, the reason comes back as an error tool result |
-| `agy_pre_tool_use_exit_2_does_not_block` | PreToolUse `exit 2` is a hook failure in `agy`, the command still runs |
-| `agy_post_tool_use_overwrite_result_replaces_output` | PostToolUse `overwriteResult` replaces what the model sees |
-| `agy_stop_continue_adds_one_turn_with_reason` | Stop `continue` adds exactly one turn with the reason, `continuationActive` ends the loop |
-| `opencode_before_hook_throw_blocks_command` | `execute.before` throw stops `rm -rf` (Chat Completions) |
-| `opencode_plugin_runs_a_shell_hook_and_blocks_on_exit_2` | a plugin runs a Claude Code style shell hook and blocks on its `exit 2` (Chat Completions) |
-| `opencode_after_hook_replaces_tool_output` | `execute.after` replaces what the model sees (Responses) |
-| `opencode_idle_hook_adds_one_turn` | `experimental.idle` adds exactly one turn with the synthetic message (Anthropic Messages) |
-| `bridge_pre_tool_use_exit_2_blocks_in_both` | the same PreToolUse `exit 2` hook blocks `rm -rf` in Claude Code and in OpenCode with the bridge |
-| `bridge_pre_tool_use_json_deny_blocks_in_both` | the same `permissionDecision: deny` hook blocks in both |
-| `bridge_write_guard_sees_file_path_in_both` | a guard on `tool_input.file_path` stops a `.env` write in both (OpenCode's field is `path`) |
-| `bridge_post_tool_use_context_reaches_model_in_both` | PostToolUse `additionalContext` reaches the model in both, the tool output stays |
-| `bridge_stop_hook_adds_one_turn_in_both` | a Stop hook that blocks once adds exactly one turn in both |
-| `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
-| `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
+| `conformance_e2e.rs` | one test per row of the [hook conformance matrix](#hook-conformance-across-clis), each run in every CLI the row marks "yes" or "differs" |
+| `sandbox_e2e.rs`: `container_mounts_nothing_from_the_host_but_the_repo` | only Docker's own mounts, the read-only repo and the two volumes are visible |
+| `sandbox_e2e.rs`: `cli_runs_as_a_normal_user_with_an_empty_sandbox_home` | the CLI is not root, `HOME` is the empty sandbox home, the repo is read-only |
 
 The test hooks run as `sh <path>`, not as executable files. `/dev/shm` and many temp directories are mounted `noexec`. A hook that cannot start fails silently in the CLI.
 

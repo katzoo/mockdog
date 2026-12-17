@@ -1,6 +1,6 @@
 // Reference bridge: runs Claude Code command hooks from `.claude/settings.json` inside
-// OpenCode 2. The differential E2E tests (hook_bridge_e2e.rs) run the same hooks and
-// scenarios in Claude Code and in OpenCode with this plugin. They expect the same result.
+// OpenCode 2. In the conformance suite (conformance_e2e.rs), the bridge column runs the same
+// hooks and scenarios as the Claude Code column and expects the same result.
 //
 // Contract: Claude Code's hook behavior. Hook scripts see Claude Code tool names and input
 // fields. They decide with `exit 2` or JSON on stdout. The result reaches the model the way

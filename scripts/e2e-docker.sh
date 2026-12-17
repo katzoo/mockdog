@@ -16,8 +16,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 image=mockdog-e2e:local
-tests="--test claude_code_e2e --test codex_e2e --test gemini_cli_e2e --test antigravity_cli_e2e \
-  --test opencode_e2e --test hook_bridge_e2e --test sandbox_e2e"
+tests="--test conformance_e2e --test sandbox_e2e"
 
 build_args=""
 if [ -n "${CLAUDE_CODE_VERSION:-}" ]; then

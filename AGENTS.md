@@ -8,7 +8,7 @@
 |---|---|
 | `crates/core/` | `mockdog-core`: scenario parsing and validation, engine, protocol codecs. No I/O, no tokio. It must keep building for `wasm32-unknown-unknown`. |
 | `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`) and the hyper/tokio server |
-| `crates/cli/tests/` | server tests (offline) and real CLI tests (`claude_code_e2e.rs`, `codex_e2e.rs`, `gemini_cli_e2e.rs`, `antigravity_cli_e2e.rs`, `opencode_e2e.rs`, `hook_bridge_e2e.rs` (same hooks in Claude Code and OpenCode), `sandbox_e2e.rs`, shared setup in `common/mod.rs`) |
+| `crates/cli/tests/` | server tests (offline), the hook conformance suite (`conformance_e2e.rs` with adapters in `conformance/mod.rs`, bridge plugin in `fixtures/`), container checks (`sandbox_e2e.rs`) and shared setup in `common/mod.rs` |
 | `examples/` | sample scenarios, synthetic only |
 | `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |
 
@@ -27,8 +27,10 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 ## Facts that are easy to get wrong
 
 - Hook output reaches the model in a different place per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message, Gemini CLI adds AfterTool `additionalContext` to the `functionResponse` itself. Stop hook feedback (Gemini: AfterAgent `deny`) is a new user message in all three. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
+- Add a hook test as a `Case` in `conformance_e2e.rs`, not as a test for one CLI. `Case::plan` returns a cell for every harness: `Yes` and `Differs` run the real CLI, `No` and `NotTested` explain why not. After changing cases, regenerate the README matrix with `MOCKDOG_WRITE_MATRIX=1 cargo test -p mockdog --test conformance_e2e readme_matrix`.
 - Real CLI tests run only in the container from `e2e/Dockerfile` (`scripts/e2e-docker.sh`), with `--network none` and no host mounts besides the read-only repo and two volumes. `Sandbox::command` panics outside the image (`/etc/mockdog-e2e-image`) or when it sees a network interface besides `lo`. The container user is not root, because Claude Code refuses `bypassPermissions` as root. Never push the image: it contains vendor CLIs.
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
+- Gemini CLI refuses to write `.env` files before any hook runs ("Path not in workspace"). Hook tests on file paths use another name.
 - Gemini puts the model and the stream flag in the URL (`/v1beta/models/{model}:streamGenerateContent`). The server copies them into the body as `model` and `stream` before the engine reads it. Gemini CLI tests pass `-m`: the default `auto` model first sends a classifier request that would use a scripted turn.
 - Antigravity CLI (`agy`) sends tool results as `functionResponse` parts in a `model` content. A `functionResponse` is tool input whatever its role. Its hooks decide only through JSON with exit 0. `exit 2` does not block. It is closed source: use only its documented settings, never print its prompt or tool descriptions.
 - OpenCode 2 is `@opencode/cli` (`opencode-ai` is OpenCode 1). Its hooks are JS/TS plugins, not shell commands. Tests run `opencode run --standalone --title ...`: without `--standalone` it uses a background service, without `--title` it sends a title request that eats a turn in text-only scenarios.
