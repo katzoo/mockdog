@@ -1,6 +1,7 @@
 use crate::scenario::{ChaosConfig, TurnReply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -10,9 +11,9 @@ pub enum Protocol {
     OpenAiChat,
 }
 
-/// The last tool result in a request. Holds request text, so it has no `Serialize`: it is
-/// for matching only and never reaches a transcript.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The last tool result in a request. Holds request text, so it has no `Serialize` and its
+/// `Debug` prints lengths only: it is for matching and never reaches a transcript or a log.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NormalizedToolResult {
     pub tool_use_id: Option<String>,
     pub is_error: bool,
@@ -23,8 +24,9 @@ pub struct NormalizedToolResult {
 ///
 /// Holds request text, which can include the harness's own prompt anywhere (system fields,
 /// injected user messages, wrapped tool results). It has no `Serialize` on purpose: the
-/// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths, and
+/// `Debug` prints lengths instead of text.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NormalizedRequest {
     pub protocol: Protocol,
     pub model: String,
@@ -39,6 +41,38 @@ pub struct NormalizedRequest {
     pub new_input_text: String,
     /// Kind and length of each part of `new_input_text`, without the text.
     pub new_input_parts: Vec<InputPart>,
+}
+
+fn char_count(text: &str) -> usize {
+    text.chars().count()
+}
+
+impl fmt::Debug for NormalizedToolResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NormalizedToolResult")
+            .field("tool_use_id", &self.tool_use_id)
+            .field("is_error", &self.is_error)
+            .field("content_chars", &char_count(&self.content))
+            .finish()
+    }
+}
+
+impl fmt::Debug for NormalizedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NormalizedRequest")
+            .field("protocol", &self.protocol)
+            .field("model", &self.model)
+            .field("stream", &self.stream)
+            .field("tool_names", &self.tool_names)
+            .field(
+                "last_user_text_chars",
+                &self.last_user_text.as_deref().map(char_count),
+            )
+            .field("last_tool_result", &self.last_tool_result)
+            .field("new_input_text_chars", &char_count(&self.new_input_text))
+            .field("new_input_parts", &self.new_input_parts)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a part of the new input came from.
@@ -86,7 +120,7 @@ impl InputPart {
     fn new(kind: InputKind, text: &str) -> Self {
         Self {
             kind,
-            chars: text.chars().count(),
+            chars: char_count(text),
         }
     }
 }
@@ -1101,5 +1135,23 @@ mod tests {
             describe_input_parts(&req.new_input_parts),
             "tool_result 3 chars, user 5 chars, system 3 chars"
         );
+    }
+
+    /// `{:?}` on a request (in a log line or a failed assert) must not print request text.
+    #[test]
+    fn debug_output_has_lengths_not_text() {
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "SECRET user" },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "SECRET output" }
+                ]}
+            ]
+        });
+        let req = normalize_request(Protocol::AnthropicMessages, &body);
+        let debug = format!("{req:?}");
+        assert!(!debug.contains("SECRET"), "{debug}");
+        assert!(debug.contains("new_input_text_chars: 13"), "{debug}");
     }
 }

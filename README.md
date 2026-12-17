@@ -114,6 +114,8 @@ text = "Understood, the hook blocked the edit."
 
 More examples are in `examples/`.
 
+An unknown field is an error. A typo such as `new_input_contian` fails `mockdog validate` instead of turning the check off without a word.
+
 ### Side requests
 
 Coding CLIs also send background requests with no tools, for example to generate a session title. When the scenario has tool calls, `mockdog` answers these with `reply_when_no_tools` (default `"ok"`) and does not use a scripted turn for them.

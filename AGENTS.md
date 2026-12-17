@@ -30,8 +30,9 @@ Run the real CLI tests after any change to the engine, the codecs or expectation
 - Hook output reaches the model in a different role per CLI. Claude Code puts PostToolUse `additionalContext` in a `system` message, Codex in a `developer` message. Stop hook feedback is a new user message in both. Stderr of a hook that exits 1 never reaches the model. Expectations that check hook output use `new_input_contains`, which ignores the role.
 - `/dev/shm` and many temp dirs are mounted `noexec`. Test hooks run as `sh <path>`. A hook that cannot start fails silently in the CLI.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
+- Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off.
 - A request after the last scripted turn is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
-- `NormalizedRequest` holds request text and has no `Serialize` on purpose. The transcript uses `RequestFacts`, an allowlist. A new protocol field never reaches it unless someone adds it there.
+- `NormalizedRequest` holds request text. It has no `Serialize` and its `Debug` prints lengths only, both on purpose. The transcript uses `RequestFacts`, an allowlist. A new protocol field never reaches it unless someone adds it there.
 
 ## Rules
 

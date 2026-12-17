@@ -12,6 +12,7 @@ pub enum ScenarioFormat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Scenario {
     pub spec_version: u32,
     #[serde(default)]
@@ -22,6 +23,7 @@ pub struct Scenario {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SideRequestPolicy {
     /// Reply returned to background requests without tools (e.g. session title / classifier calls)
     /// without advancing the main scripted turn counter.
@@ -42,6 +44,7 @@ fn default_side_reply() -> Option<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Turn {
     pub id: String,
     #[serde(default)]
@@ -52,6 +55,7 @@ pub struct Turn {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TurnExpect {
     #[serde(default)]
     pub user_prompt_contains: Option<String>,
@@ -72,6 +76,7 @@ pub struct TurnExpect {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TurnReply {
     #[serde(default)]
     pub text: String,
@@ -80,6 +85,7 @@ pub struct TurnReply {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -92,6 +98,7 @@ fn default_tool_input() -> Value {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ChaosConfig {
     #[serde(default)]
     pub ttft_ms: u64,
@@ -252,5 +259,43 @@ text = "Done."
         assert!(errs.contains(&ValidationError::UnsupportedSpecVersion(2)));
         assert!(errs.contains(&ValidationError::EmptyReply("dup".into())));
         assert!(errs.contains(&ValidationError::InvalidChaosStatus("dup".into(), 200)));
+    }
+
+    /// A typo in a field name must fail. Ignoring it would drop the check and pass the test.
+    #[test]
+    fn unknown_fields_are_rejected_at_every_level() {
+        let cases = [
+            ("spec_version = 1\nnmae = \"x\"\n", "nmae"),
+            (
+                "spec_version = 1\n[side_requests]\nreply_when_no_tool = \"ok\"\n",
+                "reply_when_no_tool",
+            ),
+            (
+                "spec_version = 1\n[[turns]]\nid = \"t1\"\nreplay = 1\n[turns.reply]\ntext = \"ok\"\n",
+                "replay",
+            ),
+            (
+                "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.expect]\nnew_input_contian = \"x\"\n[turns.reply]\ntext = \"ok\"\n",
+                "new_input_contian",
+            ),
+            (
+                "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntxt = \"ok\"\n",
+                "txt",
+            ),
+            (
+                "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntext = \"ok\"\n[[turns.reply.tool_calls]]\nid = \"c\"\nname = \"Bash\"\nimput = {}\n",
+                "imput",
+            ),
+            (
+                "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntext = \"ok\"\n[turns.chaos]\nfail_once = 500\n",
+                "fail_once",
+            ),
+        ];
+        for (raw, field) in cases {
+            let err = parse_scenario(raw, ScenarioFormat::Toml)
+                .expect_err(&format!("typo `{field}` must be rejected"))
+                .to_string();
+            assert!(err.contains(field), "error for `{field}`: {err}");
+        }
     }
 }
