@@ -36,8 +36,12 @@ jobs:
       - run: cargo doc --locked --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # A fresh target dir: with the same version, cargo reuses a cached build of the packaged
+      # mockdog-core and misses API changes in it.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo publish --locked --workspace --dry-run
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/publish-target
 
   msrv:
     runs-on: ubuntu-latest
