@@ -224,7 +224,7 @@ test("claude answers", async () => {
 
 - `Scenario` and `TranscriptSummary` come from the JSON Schemas, so a typo in a scenario field does not compile.
 - `startMockdog` rejects with every validation error when the scenario is invalid.
-- `server.stop()` or `await using` stops the server. If the test process exits first, the server stops too.
+- `server.stop()` or `await using` stops the server. If the test process ends first, even from SIGTERM or SIGKILL, the server stops too: the API keeps mockdog's stdin open and starts it with `--exit-on-stdin-close`.
 - `MOCKDOG_BINARY` (or the `binary` option) points the API and `npx mockdog` at another binary, for example one from `cargo build`.
 
 ## Scenario

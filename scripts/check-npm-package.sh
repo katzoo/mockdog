@@ -6,10 +6,14 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+# Only the generated files. People write index.mjs and index.d.mts by hand.
+generated="npm/mockdog/lib/scenario.d.mts npm/mockdog/lib/transcript.d.mts"
 scripts/generate-npm-types.sh
-if ! git diff --exit-code --quiet -- npm/mockdog/lib; then
-  echo "npm/mockdog/lib types are out of date: run scripts/generate-npm-types.sh" >&2
-  git diff --stat -- npm/mockdog/lib >&2
+# shellcheck disable=SC2086
+if ! git diff --exit-code --quiet -- $generated; then
+  echo "generated npm types are out of date: run scripts/generate-npm-types.sh" >&2
+  # shellcheck disable=SC2086
+  git diff --stat -- $generated >&2
   exit 1
 fi
 

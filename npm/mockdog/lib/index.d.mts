@@ -26,21 +26,22 @@ export interface VerifyResult {
 
 /**
  * A server that {@link startMockdog} started. Call {@link MockdogServer.stop}, or declare it with
- * `await using`.
- * If the test process exits first, the server stops too.
+ * `await using`. If the test process exits or dies first, the server stops too.
  */
 export interface MockdogServer extends AsyncDisposable {
   /** `http://host:port` for the base URL setting of the CLI. */
   readonly baseUrl: string;
   readonly host: string;
   readonly port: number;
+  /** Process id of the mockdog binary. */
+  readonly pid: number | undefined;
   /** The result of `GET /__mockdog/verify`. */
   verify(): Promise<VerifyResult>;
   /** Every reason why the scenario fails so far. An empty list means it passed. */
   problems(): Promise<string[]>;
   /** Names, counts and lengths for every request so far. It never holds request text. */
   transcript(): Promise<TranscriptSummary>;
-  /** Stops the server and removes the temporary scenario file. Safe to call twice. */
+  /** Stops the server. Safe to call twice, also after mockdog exited on its own. */
   stop(): Promise<void>;
 }
 
