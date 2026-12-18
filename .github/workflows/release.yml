@@ -215,7 +215,8 @@ jobs:
             fs.writeFileSync("npm/mockdog/package.json", JSON.stringify(p, null, 2) + "\n");
           ' "${VERSION}"
 
-          cp README.md LICENSE crates/core/schema/scenario.v1.schema.json npm/mockdog/
+          cp README.md LICENSE crates/core/schema/scenario.v1.schema.json \
+            crates/core/schema/transcript.schema.json npm/mockdog/
           chmod +x npm/mockdog/bin/mockdog.js
           (cd npm/mockdog && npm publish --provenance --access public)
 

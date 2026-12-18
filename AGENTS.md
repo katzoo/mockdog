@@ -10,7 +10,7 @@
 | `crates/cli/` | `mockdog` binary: CLI (`init`, `validate`, `serve`, `run`) behind the default `cli` feature. The hyper/tokio server is a library (`mockdog::server`) for Rust tests |
 | `crates/cli/tests/` | server tests (offline), the hook conformance suite (`conformance_e2e.rs` with adapters in `conformance/mod.rs`, bridge plugin in `fixtures/`), container checks (`sandbox_e2e.rs`) and shared setup in `common/mod.rs` |
 | `examples/` | sample scenarios, synthetic only |
-| `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages |
+| `npm/mockdog/` | `npx` launcher for the `@mockdog/*` platform packages. Also the TS/JS API (`startMockdog` in `lib/`, tests in `test/`). It runs the binary and keeps no engine logic of its own |
 
 ## Commands
 
@@ -20,6 +20,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                                       # offline, what CI runs
 scripts/e2e-docker.sh                                        # real CLI tests in Docker (pinned CLI versions)
 cargo build -p mockdog-core --target wasm32-unknown-unknown  # core must stay I/O-free
+scripts/check-npm-package.sh                                 # npm API: types, tests, tsc (after cargo build -p mockdog)
 ```
 
 Run the real CLI tests after any change to the engine, the codecs or expectations. The tests take a few seconds once the image and the build cache exist.
@@ -37,7 +38,7 @@ Before a release tag, bump the CLI versions in `e2e/Dockerfile` to the latest on
 - Antigravity CLI (`agy`) sends tool results as `functionResponse` parts in a `model` content. A `functionResponse` is tool input whatever its role. Its hooks decide only through JSON with exit 0. `exit 2` does not block. It is closed source: use only its documented settings, never print its prompt or tool descriptions.
 - OpenCode 2 is `@opencode/cli` (`opencode-ai` is OpenCode 1). Its hooks are JS/TS plugins, not shell commands. Tests run `opencode run --standalone --title ...`: without `--standalone` it uses a background service, without `--title` it sends a title request that eats a turn in text-only scenarios.
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
-- Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off. After changing scenario fields, regenerate the JSON Schema with `MOCKDOG_WRITE_SCHEMA=1 cargo test -p mockdog-core scenario_schema_is_current`.
+- Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off. After changing scenario or transcript fields, regenerate the JSON Schemas with `MOCKDOG_WRITE_SCHEMA=1 cargo test -p mockdog-core schema_is_current`, then the TypeScript types with `scripts/generate-npm-types.sh`.
 - Turns with `[turns.when]` take the first request that matches (today: `first_user_contains`), wherever it arrives. Turns without it keep their order. This is how subagent requests get their own turns.
 - `mockdog::server::start_server` runs on the caller's tokio runtime. A test that runs the CLI with a blocking call (`std::process::Command`) on that runtime's thread starves the server. The CLI then gets no answer. Use `mockdog::server::spawn` (own thread) or run the CLI with `spawn_blocking`, as `tests/common/mod.rs` does. `parse_scenario` validates. `TranscriptSummary::problems` is the one place that decides what `verify` reports.
 - A request that no unused turn takes is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.

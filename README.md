@@ -200,6 +200,33 @@ fn hook_blocks_rm() {
 
 `spawn` runs the server on its own thread, so a blocking `Command` is fine, also in `#[tokio::test]`. To run the server on your own tokio runtime, use `mockdog::server::start_server`. Then run the CLI with `tokio::process` or `spawn_blocking`: a blocking call on the runtime's thread stops the server from answering.
 
+### TypeScript and JavaScript tests
+
+The npm package has a small API on top of the binary. It starts `mockdog serve` on a free port and reads `/__mockdog/verify` and `/__mockdog/transcript` for you:
+
+```ts
+import { execFileSync } from "node:child_process";
+import { startMockdog, type Scenario } from "mockdog";
+
+const scenario: Scenario = {
+  spec_version: 1,
+  turns: [{ id: "answer", expect: { user_prompt_contains: "build" }, reply: { text: "Done." } }],
+};
+
+test("claude answers", async () => {
+  await using server = await startMockdog(scenario); // or a path to a .toml or .json file
+  execFileSync("claude", ["-p", "clean the build dir"], {
+    env: { ...process.env, ANTHROPIC_BASE_URL: server.baseUrl, ANTHROPIC_API_KEY: "sk-ant-mock" },
+  });
+  expect(await server.problems()).toEqual([]);
+});
+```
+
+- `Scenario` and `TranscriptSummary` come from the JSON Schemas, so a typo in a scenario field does not compile.
+- `startMockdog` rejects with every validation error when the scenario is invalid.
+- `server.stop()` or `await using` stops the server. If the test process exits first, the server stops too.
+- `MOCKDOG_BINARY` (or the `binary` option) points the API and `npx mockdog` at another binary, for example one from `cargo build`.
+
 ## Scenario
 
 A scenario is a TOML or JSON file with a list of turns. Each main request from the CLI uses the next turn.

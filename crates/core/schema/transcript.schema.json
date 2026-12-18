@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TranscriptSummary",
+  "description": "Aggregate transcript returned by [`ScenarioEngine::summary`].",
+  "type": "object",
+  "properties": {
+    "all_expectations_passed": {
+      "description": "True when every recorded turn passed all expectations and no unexpected request arrived.",
+      "type": "boolean"
+    },
+    "main_turns_consumed": {
+      "description": "Number of scripted turns consumed so far.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "records": {
+      "description": "Ordered list of recorded requests.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecordedTurn"
+      }
+    },
+    "scenario_name": {
+      "description": "Optional name from the scenario file.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side_requests_handled": {
+      "description": "Number of background side requests answered without consuming a turn.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "total_turns_defined": {
+      "description": "Total number of turns defined in the scenario.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "unexpected_requests": {
+      "description": "Number of requests that arrived with no unused matching turn left.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "total_turns_defined",
+    "main_turns_consumed",
+    "side_requests_handled",
+    "unexpected_requests",
+    "all_expectations_passed",
+    "records"
+  ],
+  "$defs": {
+    "InputKind": {
+      "description": "Where a part of the new input came from.",
+      "oneOf": [
+        {
+          "description": "User message text.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "System message injected by the harness.",
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "description": "Developer message injected by the harness.",
+          "type": "string",
+          "const": "developer"
+        },
+        {
+          "description": "Tool result or function response.",
+          "type": "string",
+          "const": "tool_result"
+        },
+        {
+          "description": "Any other role or item kind.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "InputPart": {
+      "description": "One part of the new input: its kind and length in characters, never its text.",
+      "type": "object",
+      "properties": {
+        "chars": {
+          "description": "Character count of the part text.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "Message role or item kind.",
+          "$ref": "#/$defs/InputKind"
+        }
+      },
+      "required": [
+        "kind",
+        "chars"
+      ]
+    },
+    "Protocol": {
+      "description": "Wire protocol spoken on a model endpoint.",
+      "oneOf": [
+        {
+          "description": "Anthropic Messages API (`/v1/messages`).",
+          "type": "string",
+          "const": "anthropic_messages"
+        },
+        {
+          "description": "OpenAI Responses API (`/v1/responses`).",
+          "type": "string",
+          "const": "open_ai_responses"
+        },
+        {
+          "description": "OpenAI Chat Completions API (`/v1/chat/completions`).",
+          "type": "string",
+          "const": "open_ai_chat"
+        },
+        {
+          "description": "Gemini API `generateContent` and `streamGenerateContent`. The model and the stream flag\ncome from the URL, so the server copies them into the body as `model` and `stream`.",
+          "type": "string",
+          "const": "gemini_generate_content"
+        }
+      ]
+    },
+    "RecordedTurn": {
+      "description": "Metadata recorded for one handled request in a [`TranscriptSummary`].",
+      "type": "object",
+      "properties": {
+        "expectation_failures": {
+          "description": "Expectation failure messages recorded for this request.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "injected_error_status": {
+          "description": "HTTP status injected by `fail_once_status`, if any.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "is_side_request": {
+          "description": "True when the side-request router answered this request without consuming a turn.",
+          "type": "boolean"
+        },
+        "is_unexpected": {
+          "description": "The request arrived after every scripted turn was used.",
+          "type": "boolean",
+          "default": false
+        },
+        "protocol": {
+          "description": "Wire protocol used by the request.",
+          "$ref": "#/$defs/Protocol"
+        },
+        "request": {
+          "description": "Safe allowlisted facts about the request (no request text).",
+          "$ref": "#/$defs/RequestFacts"
+        },
+        "seq": {
+          "description": "One-based request sequence number.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "turn_id": {
+          "description": "Matched scripted turn id, or `None` for side and unexpected requests.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "is_side_request",
+        "protocol",
+        "request",
+        "expectation_failures"
+      ]
+    },
+    "RequestFacts": {
+      "description": "What the transcript keeps about a request: names, counts and lengths.\n\nNo text from the request is copied here. The harness can put its own prompt in any field\nand in any order, so the transcript lists only what mockdog picks, instead of copying the\nbody and cutting out the parts it knows about.",
+      "type": "object",
+      "properties": {
+        "header_names": {
+          "description": "Header names only, lowercase and sorted. Values are never kept.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "last_tool_result": {
+          "description": "Safe metadata for the last tool result in the request, if present.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolResultFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "description": "Model name sent by the harness.",
+          "type": "string"
+        },
+        "new_input": {
+          "description": "Kind and length of each part the harness added after the model's last output.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          }
+        },
+        "stream": {
+          "description": "Whether the harness asked for a streaming response.",
+          "type": "boolean"
+        },
+        "tool_names": {
+          "description": "Tool names declared in the request.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "model",
+        "stream",
+        "tool_names",
+        "header_names",
+        "new_input"
+      ]
+    },
+    "ToolResultFacts": {
+      "description": "Safe metadata for the last tool result in a request (no content text).",
+      "type": "object",
+      "properties": {
+        "chars": {
+          "description": "Character count of the tool result text.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "is_error": {
+          "description": "Whether the harness marked the tool result as an error.",
+          "type": "boolean"
+        },
+        "tool_use_id": {
+          "description": "Tool call id echoed back by the harness.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "is_error",
+        "chars"
+      ]
+    }
+  }
+}

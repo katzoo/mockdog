@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 pub const UNEXPECTED_REQUEST_REPLY: &str = "mockdog: no scripted turn left for this request.";
 
 /// Metadata recorded for one handled request in a [`TranscriptSummary`].
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[non_exhaustive]
 pub struct RecordedTurn {
@@ -38,6 +39,7 @@ pub struct RecordedTurn {
 /// No text from the request is copied here. The harness can put its own prompt in any field
 /// and in any order, so the transcript lists only what mockdog picks, instead of copying the
 /// body and cutting out the parts it knows about.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RequestFacts {
@@ -56,6 +58,7 @@ pub struct RequestFacts {
 }
 
 /// Safe metadata for the last tool result in a request (no content text).
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ToolResultFacts {
@@ -89,6 +92,7 @@ impl RequestFacts {
 }
 
 /// Aggregate transcript returned by [`ScenarioEngine::summary`].
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[non_exhaustive]
 pub struct TranscriptSummary {
@@ -555,6 +559,29 @@ text = "Recovered."
             _ => panic!("expected 200 JSON reply"),
         }
         assert_eq!(engine.summary().main_turns_consumed, 1);
+    }
+
+    /// `GET /__mockdog/transcript` is an API for other languages (the npm package generates
+    /// TypeScript types from this schema). Regenerate it with
+    /// `MOCKDOG_WRITE_SCHEMA=1 cargo test -p mockdog-core transcript_schema_is_current`.
+    #[test]
+    fn transcript_schema_is_current() {
+        let schema = schemars::schema_for!(TranscriptSummary);
+        let rendered = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&schema).expect("serialize JSON schema")
+        );
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/transcript.schema.json");
+        if std::env::var_os("MOCKDOG_WRITE_SCHEMA").is_some() {
+            std::fs::write(&path, &rendered).expect("write transcript JSON schema");
+            return;
+        }
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            current, rendered,
+            "transcript JSON schema is out of date; run `MOCKDOG_WRITE_SCHEMA=1 cargo test -p mockdog-core transcript_schema_is_current`"
+        );
     }
 
     /// `problems()` is what `verify` reports: unused turns, failed checks and extra requests.

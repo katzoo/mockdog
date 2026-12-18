@@ -28,11 +28,23 @@
   "bin": {
     "mockdog": "./bin/mockdog.js"
   },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.mts",
+      "default": "./lib/index.mjs"
+    },
+    "./scenario.v1.schema.json": "./scenario.v1.schema.json",
+    "./transcript.schema.json": "./transcript.schema.json",
+    "./package.json": "./package.json"
+  },
+  "types": "./lib/index.d.mts",
   "files": [
     "bin",
+    "lib",
     "README.md",
     "LICENSE",
-    "scenario.v1.schema.json"
+    "scenario.v1.schema.json",
+    "transcript.schema.json"
   ],
   "engines": {
     "node": ">=18"

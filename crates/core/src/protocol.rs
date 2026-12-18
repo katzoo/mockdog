@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::fmt;
 
 /// Wire protocol spoken on a model endpoint.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -92,6 +93,7 @@ impl fmt::Debug for NormalizedRequest {
 }
 
 /// Where a part of the new input came from.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -131,6 +133,7 @@ impl InputKind {
 }
 
 /// One part of the new input: its kind and length in characters, never its text.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InputPart {

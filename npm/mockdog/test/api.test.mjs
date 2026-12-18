@@ -1,0 +1,119 @@
+// Runs the npm API against a real mockdog binary. Build it first with `cargo build -p mockdog`,
+// or point MOCKDOG_BINARY at one.
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { promisify } from "node:util";
+
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
+process.env.MOCKDOG_BINARY ??= `${repo}target/debug/mockdog`;
+assert.ok(
+  existsSync(process.env.MOCKDOG_BINARY),
+  `no mockdog binary at ${process.env.MOCKDOG_BINARY}: run cargo build -p mockdog`
+);
+
+const { startMockdog } = await import("../lib/index.mjs");
+
+const ONE_TURN = {
+  spec_version: 1,
+  turns: [{ id: "greet", expect: { user_prompt_contains: "hello" }, reply: { text: "Hi." } }],
+};
+
+function ask(server, text) {
+  return fetch(`${server.baseUrl}/v1/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "m", stream: false, messages: [{ role: "user", content: text }] }),
+  });
+}
+
+async function isListening(baseUrl) {
+  try {
+    await fetch(`${baseUrl}/__mockdog/health`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("a scenario object passes when the request matches", async () => {
+  const server = await startMockdog(ONE_TURN);
+  assert.match(server.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+
+  const res = await ask(server, "hello there");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await server.problems(), []);
+
+  const verify = await server.verify();
+  assert.equal(verify.ok, true);
+  assert.equal(verify.main_turns_consumed, 1);
+
+  const transcript = await server.transcript();
+  assert.equal(transcript.records.length, 1);
+  assert.equal(transcript.records[0].turn_id, "greet");
+  assert.ok(!JSON.stringify(transcript).includes("hello there"), "transcript has no request text");
+
+  await server.stop();
+  await server.stop();
+  assert.equal(await isListening(server.baseUrl), false);
+});
+
+test("problems list unused turns and failed checks", async () => {
+  const server = await startMockdog(ONE_TURN);
+  assert.deepEqual(await server.problems(), ["expected 1 main turn(s) to be consumed, got 0"]);
+
+  await ask(server, "wrong");
+  assert.deepEqual(await server.problems(), [
+    `turn "greet" (seq 1): expected user prompt to contain 'hello', got 5 chars`,
+  ]);
+  assert.equal((await server.verify()).ok, false);
+  await server.stop();
+});
+
+test("a scenario file path works", async () => {
+  const server = await startMockdog(`${repo}examples/anthropic-edit-block.toml`);
+  const problems = await server.problems();
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^expected \d+ main turn\(s\) to be consumed, got 0$/);
+  await server.stop();
+});
+
+test("an invalid scenario rejects with every validation error", async () => {
+  await assert.rejects(
+    startMockdog({ spec_version: 99, turns: [] }),
+    (err) =>
+      err.message.includes("unsupported spec_version 99") &&
+      err.message.includes("at least one turn")
+  );
+});
+
+test("a missing binary rejects with its path", async () => {
+  await assert.rejects(
+    startMockdog(ONE_TURN, { binary: "/nonexistent/mockdog" }),
+    /failed to start \/nonexistent\/mockdog/
+  );
+});
+
+test("Symbol.asyncDispose stops the server", async () => {
+  const server = await startMockdog(ONE_TURN);
+  assert.equal(await isListening(server.baseUrl), true);
+  await server[Symbol.asyncDispose]();
+  assert.equal(await isListening(server.baseUrl), false);
+});
+
+test("the server stops when the test process exits without stop()", { timeout: 20_000 }, async () => {
+  const script = `
+    const { startMockdog } = await import(${JSON.stringify(new URL("../lib/index.mjs", import.meta.url).href)});
+    const server = await startMockdog(${JSON.stringify(ONE_TURN)});
+    console.log(server.baseUrl);
+  `;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+    timeout: 10_000,
+  });
+  const baseUrl = stdout.trim();
+  assert.match(baseUrl, /^http:\/\//);
+  assert.equal(await isListening(baseUrl), false);
+});
