@@ -5,8 +5,8 @@
 # Change them with --build-arg (the script passes CLAUDE_CODE_VERSION, CODEX_VERSION,
 # GEMINI_CLI_VERSION, OPENCODE_VERSION, AGY_URL and AGY_SHA512).
 
-ARG RUST_IMAGE=rust:1.95-bookworm
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG RUST_IMAGE=rust:1.100-trixie
+ARG NODE_IMAGE=node:24-trixie-slim
 
 FROM ${NODE_IMAGE} AS node
 
