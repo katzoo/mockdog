@@ -24,7 +24,7 @@ cargo build -p mockdog-core --target wasm32-unknown-unknown  # core must stay I/
 
 Run the real CLI tests after any change to the engine, the codecs or expectations. The tests take a few seconds once the image and the build cache exist.
 
-Before a release tag, bump the CLI versions in `e2e/Dockerfile` to the latest ones and run `scripts/e2e-docker.sh`. Then update the versions in `README.md` (the CLI table, the hook output table and the OpenCode note) and regenerate the matrix. The release workflow runs CI and the real CLI tests on the tagged commit and stops if they fail.
+Before a release tag, bump the CLI versions in `e2e/Dockerfile` to the latest ones and run `scripts/e2e-docker.sh`. Then update the versions in `README.md` (the CLI table, the hook output table and the OpenCode note) and regenerate the matrix. The release workflow runs CI and the real CLI tests on the tagged commit and stops if they fail. The tag must match the version in `Cargo.toml` (also bump the `mockdog-core` dependency in `crates/cli/Cargo.toml`). The workflow checks it before it publishes to crates.io and npm.
 
 ## Facts that are easy to get wrong
 
