@@ -1,6 +1,6 @@
 [package]
 name = "mockdog-core"
-description = "I/O-free, WASM-ready scenario engine and wire protocol codecs for mockdog"
+description = "Scenario engine and wire protocol codecs for mockdog, with no I/O. Builds for wasm32."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

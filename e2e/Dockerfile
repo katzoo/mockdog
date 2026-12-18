@@ -12,15 +12,15 @@ FROM ${NODE_IMAGE} AS node
 
 FROM ${RUST_IMAGE}
 
-ARG CLAUDE_CODE_VERSION=2.1.351
-ARG CODEX_VERSION=0.178.0
-ARG GEMINI_CLI_VERSION=0.74.0
+ARG CLAUDE_CODE_VERSION=2.1.352
+ARG CODEX_VERSION=0.179.0
+ARG GEMINI_CLI_VERSION=0.74.1
 # OpenCode 2 ships as @opencode/cli. The opencode-ai package is OpenCode 1.
-ARG OPENCODE_VERSION=2.6.1
-# Antigravity CLI 1.5.32. The official installer always takes the latest release, so the
+ARG OPENCODE_VERSION=2.6.4
+# Antigravity CLI 1.6.0. The official installer always takes the latest release, so the
 # image downloads the archive the release manifest names and checks its SHA-512.
-ARG AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-x64/cli_linux_x64.tar.gz
-ARG AGY_SHA512=f6ad9a71eaedf44327e9923336b5997566d2c42a960871b7dc900b38fd6a8087b37f5d2a69d155ef885292c76de655cd70d0c4c29c9e0f5592bb7f6895125545
+ARG AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_SHA512=213ec4765c6d34a570a65755ab67ffb3f64888be7481e2359873aaaa828a99bda23e8b982375a560d05026b52fa12a4750e791b129b78659a35a4fc0669ca843
 
 # Node and npm for Codex, Gemini CLI (both Apache-2.0) and OpenCode (MIT).
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

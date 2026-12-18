@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "mockdog"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "clap",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "mockdog-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",

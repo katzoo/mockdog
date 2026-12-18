@@ -6,17 +6,17 @@ Testing a hook against a real coding agent with a live model is slow, costs mone
 
 Then `mockdog` checks what the CLI sent back. For example, you can check that the hook's message reached the model, or that a Stop hook did not block.
 
-> **Status `0.0.1`:** early preview. Anthropic Messages, OpenAI Responses / Chat Completions and the Gemini API work. A record / replay proxy and a browser timeline viewer are planned for `0.1.0`.
+> **Status `0.1.0`:** early preview. Anthropic Messages, OpenAI Responses / Chat Completions and the Gemini API work. A record / replay proxy and a browser timeline viewer are planned.
 
 ## Supported CLIs
 
 | CLI | Protocol | Status |
 |---|---|---|
-| Claude Code | Anthropic Messages | tested end-to-end (Claude Code 2.1.351) |
-| Codex CLI | OpenAI Responses | tested end-to-end (Codex CLI 0.178.0) |
-| Gemini CLI | Gemini API | tested end-to-end (Gemini CLI 0.74.0) |
-| Antigravity CLI (`agy`) | Gemini API | tested end-to-end (Antigravity CLI 1.5.32) |
-| OpenCode 2 | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages | tested end-to-end (OpenCode 2.6.1, all three protocols and a hook bridge) |
+| Claude Code | Anthropic Messages | tested end-to-end (Claude Code 2.1.352) |
+| Codex CLI | OpenAI Responses | tested end-to-end (Codex CLI 0.179.0) |
+| Gemini CLI | Gemini API | tested end-to-end (Gemini CLI 0.74.1) |
+| Antigravity CLI (`agy`) | Gemini API | tested end-to-end (Antigravity CLI 1.6.0) |
+| OpenCode 2 | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages | tested end-to-end (OpenCode 2.6.4, all three protocols and a hook bridge) |
 | Copilot CLI (BYOK) | Anthropic / OpenAI | should work through a custom provider URL, not tested yet |
 
 See [Hook conformance across CLIs](#hook-conformance-across-clis) for every case tested on each CLI.
@@ -327,7 +327,7 @@ Each key in `[turns.expect]` is optional. A failed check is stored on the turn a
 
 "New input" is everything after the model's last output in the request (an assistant message, a tool call or a Gemini `model` content): tool results, user text and `system` / `developer` messages. This is where hook output reaches the model. Each CLI puts it in a different place:
 
-| Hook output | Claude Code 2.1.351 | Codex CLI 0.178.0 | Gemini CLI 0.74.0 | Antigravity CLI 1.5.32 |
+| Hook output | Claude Code 2.1.352 | Codex CLI 0.179.0 | Gemini CLI 0.74.1 | Antigravity CLI 1.6.0 |
 |---|---|---|---|---|
 | context after a tool (`additionalContext` from PostToolUse or AfterTool) | `system` message after the `tool_result` | `developer` message before the `function_call_output` | added to the `functionResponse` itself | no `additionalContext`. PostToolUse `overwriteResult` replaces the tool output |
 | tool blocked before it runs (PreToolUse or BeforeTool, `exit 2` + stderr) | error `tool_result` with the stderr | `function_call_output` with the stderr | `functionResponse` with the stderr | only `{"decision":"deny"}` blocks: error `functionResponse` with the reason. `exit 2` does not block |
@@ -336,7 +336,7 @@ Each key in `[turns.expect]` is optional. A failed check is stored on the turn a
 
 `new_input_contains` matches the text and ignores the role, so one scenario works for every CLI. Use `new_input_not_contains` to check that a hook stayed silent.
 
-OpenCode 2.6.1 hooks are plugins, so they have no exit codes. A plugin file is a plain object with `id` and `setup(ctx)`:
+OpenCode 2.6.4 hooks are plugins, so they have no exit codes. A plugin file is a plain object with `id` and `setup(ctx)`:
 
 | Plugin hook | What the model sees |
 |---|---|

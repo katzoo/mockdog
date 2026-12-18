@@ -1,6 +1,6 @@
 [package]
 name = "mockdog"
-description = "Deterministic, protocol-agnostic Mock LLM HTTP/SSE server for AI coding agent harnesses"
+description = "Scripted mock LLM server (HTTP/SSE)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,7 +29,7 @@ http = "1.4"
 http-body-util = "0.1"
 hyper = { version = "1.8", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1"] }
-mockdog-core = { path = "../core", version = "0.0.1" }
+mockdog-core = { path = "../core", version = "0.1.0" }
 serde_json = { workspace = true }
 tokio = { version = "1.50", features = ["macros", "net", "rt", "sync", "time"] }
 

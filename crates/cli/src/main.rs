@@ -46,7 +46,7 @@ text = "Done."
 #[command(
     name = "mockdog",
     version,
-    about = "Deterministic, protocol-agnostic Mock LLM HTTP/SSE server for AI coding agent harnesses"
+    about = "Scripted mock LLM server (HTTP/SSE)"
 )]
 struct Cli {
     #[command(subcommand)]

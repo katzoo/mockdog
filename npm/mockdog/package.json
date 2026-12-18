@@ -1,7 +1,7 @@
 {
   "name": "mockdog",
-  "version": "0.0.1",
-  "description": "Deterministic, protocol-agnostic Mock LLM HTTP/SSE server for AI coding agent harnesses",
+  "version": "0.1.0",
+  "description": "Scripted mock LLM server (HTTP/SSE)",
   "license": "MIT",
   "author": "katzoo",
   "homepage": "https://github.com/katzoo/mockdog#readme",
@@ -50,10 +50,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@mockdog/linux-x64-gnu": "0.0.1",
-    "@mockdog/linux-arm64-gnu": "0.0.1",
-    "@mockdog/darwin-arm64": "0.0.1",
-    "@mockdog/darwin-x64": "0.0.1",
-    "@mockdog/win32-x64-msvc": "0.0.1"
+    "@mockdog/linux-x64-gnu": "0.1.0",
+    "@mockdog/linux-arm64-gnu": "0.1.0",
+    "@mockdog/darwin-arm64": "0.1.0",
+    "@mockdog/darwin-x64": "0.1.0",
+    "@mockdog/win32-x64-msvc": "0.1.0"
   }
 }
