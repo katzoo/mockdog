@@ -14,6 +14,7 @@ use conformance::{
 };
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 
 fn spec(
     hooks: Vec<Hook>,
@@ -650,6 +651,138 @@ const PAYLOAD_PRE_TOOL: Case = Case {
     extra: &[],
 };
 
+/// Session id a harness passes to hooks, under its own field name.
+fn session_id_of(h: Harness, payload: &Value) -> Value {
+    match h {
+        Harness::Antigravity => payload["conversationId"].clone(),
+        Harness::OpenCode(_) => payload["sessionID"].clone(),
+        _ => payload["session_id"].clone(),
+    }
+}
+
+/// True when `dir` (a path or a `file://` URI) is the same directory as `repo`.
+fn is_repo_dir(dir: &str, repo: &Path) -> bool {
+    let dir = Path::new(dir.strip_prefix("file://").unwrap_or(dir));
+    match (dir.canonicalize(), repo.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+// A runner such as hookdog keeps state per session (dedup, failure streaks) and runs
+// commands in the repo. It needs both facts from the hook input.
+const SESSION_PAYLOAD: Case = Case {
+    id: "session_payload_fields",
+    title: "Hook input names the session and the working directory",
+    plan: |h| {
+        let run = spec(
+            vec![
+                Hook::LogPayload {
+                    event: Event::PreTool,
+                    tool: Some(ToolKind::Shell),
+                },
+                Hook::LogPayload {
+                    event: Event::PostTool,
+                    tool: Some(ToolKind::Shell),
+                },
+            ],
+            no_setup,
+            move |_| {
+                let (tool, input) = h.shell("echo SESSION-OK");
+                tool_scenario(tool, &input, "last_tool_result_contains = \"SESSION-OK\"")
+            },
+            move |sandbox, _| {
+                let pre = payload_lines(sandbox, Event::PreTool);
+                let pre = pre.first().expect("one pre-tool payload");
+                let post = payload_lines(sandbox, Event::PostTool);
+                let post = post.first().expect("one post-tool payload");
+                let id = session_id_of(h, pre);
+                assert!(
+                    id.as_str().is_some_and(|s| !s.is_empty()),
+                    "session id in {pre}"
+                );
+                assert_eq!(session_id_of(h, post), id, "same session id in {post}");
+                let repo = sandbox.repo();
+                match h {
+                    Harness::OpenCode(_) => {}
+                    Harness::Antigravity => assert!(
+                        pre["workspacePaths"].as_array().is_some_and(|paths| paths
+                            .iter()
+                            .any(|p| p.as_str().is_some_and(|p| is_repo_dir(p, &repo)))),
+                        "repo in workspacePaths: {pre}"
+                    ),
+                    _ => assert!(
+                        pre["cwd"].as_str().is_some_and(|c| is_repo_dir(c, &repo)),
+                        "cwd is the repo in {pre}"
+                    ),
+                }
+            },
+        );
+        match h {
+            Harness::Antigravity => differs(
+                "`conversationId`, and `workspacePaths` (a list) instead of `cwd`.",
+                run,
+            ),
+            Harness::OpenCode(_) => differs(
+                "plugins get `event.sessionID` in JS and no working directory.",
+                run,
+            ),
+            _ => yes(run),
+        }
+    },
+    extra: &[],
+};
+
+// Without this flag a stop hook that blocks would block again on every stop. A stateless
+// hook needs the flag to let the second stop through.
+const STOP_LOOP_FLAG: Case = Case {
+    id: "stop_loop_flag",
+    title: "A stop hook can tell that it already blocked this turn",
+    plan: |h| {
+        let flag = match h {
+            Harness::Antigravity => "continuationActive",
+            _ => "stop_hook_active",
+        };
+        let run = spec(
+            vec![
+                Hook::LogPayload {
+                    event: Event::Stop,
+                    tool: None,
+                },
+                Hook::BlockStopOnce {
+                    reason: "LOOP-MARKER: run the formatter",
+                },
+            ],
+            no_setup,
+            |_| stop_scenario("new_input_contains = \"LOOP-MARKER: run the formatter\""),
+            move |sandbox, _| {
+                let stops = payload_lines(sandbox, Event::Stop);
+                assert!(stops.len() >= 2, "two stop payloads, got {stops:?}");
+                assert_ne!(
+                    stops[0][flag],
+                    Value::Bool(true),
+                    "first stop: {}",
+                    stops[0]
+                );
+                assert_eq!(
+                    stops[1][flag],
+                    Value::Bool(true),
+                    "second stop: {}",
+                    stops[1]
+                );
+            },
+        );
+        match h {
+            Harness::Antigravity => differs("the flag is `continuationActive`.", run),
+            Harness::OpenCode(_) => Plan::skip(Cell::NotTested(
+                "the plugin keeps its own state (see `stop_blocks_once`).",
+            )),
+            _ => yes(run),
+        }
+    },
+    extra: &[],
+};
+
 const SESSION_END_RUNS: Case = Case {
     id: "session_end_runs",
     title: "Session end hook runs",
@@ -694,6 +827,8 @@ const CASES: &[&Case] = &[
     &SUBAGENT_START_CONTEXT,
     &SUBAGENT_STOP_PAYLOAD,
     &PAYLOAD_PRE_TOOL,
+    &SESSION_PAYLOAD,
+    &STOP_LOOP_FLAG,
     &SESSION_END_RUNS,
 ];
 
@@ -726,6 +861,8 @@ case_tests! {
     subagent_start_context => SUBAGENT_START_CONTEXT,
     subagent_stop_payload => SUBAGENT_STOP_PAYLOAD,
     pre_tool_payload_fields => PAYLOAD_PRE_TOOL,
+    session_payload_fields => SESSION_PAYLOAD,
+    stop_loop_flag => STOP_LOOP_FLAG,
     session_end_runs => SESSION_END_RUNS,
 }
 

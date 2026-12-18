@@ -371,7 +371,9 @@ The same hook, described once, runs in every CLI that supports it (`crates/cli/t
 | Add context for a subagent when it starts (`subagent_start_context`) | yes | not tested (20) | not tested (21) | not tested (22) | not tested (23) | no (24) |
 | Subagent stop hook runs and names the agent type (`subagent_stop_payload`) | yes | not tested (25) | not tested (26) | not tested (27) | not tested (28) | no (29) |
 | Pre-tool hook input names the tool and its input (`pre_tool_payload_fields`) | yes | yes | yes | differs (30) | differs (31) | yes |
-| Session end hook runs (`session_end_runs`) | yes | yes | yes | no (32) | no (33) | no (34) |
+| Hook input names the session and the working directory (`session_payload_fields`) | yes | yes | yes | differs (32) | differs (33) | yes |
+| A stop hook can tell that it already blocked this turn (`stop_loop_flag`) | yes | yes | yes | differs (34) | not tested (35) | yes |
+| Session end hook runs (`session_end_runs`) | yes | yes | yes | no (36) | no (37) | no (38) |
 
 1. `exit 2` counts as a hook failure. The command runs and the stderr does not reach the model.
 2. plugins have no exit codes. They throw instead (see `block_shell_native`).
@@ -404,9 +406,13 @@ The same hook, described once, runs in every CLI that supports it (`crates/cli/t
 29. the bridge maps no subagent events.
 30. camelCase fields: `hookEventName`, `toolCall.name`, `toolCall.args`.
 31. plugins get a JS event (`event.tool`, `event.input`), not JSON on stdin.
-32. no session end hook.
-33. OpenCode has no session end hook.
-34. OpenCode has no session end hook.
+32. `conversationId`, and `workspacePaths` (a list) instead of `cwd`.
+33. plugins get `event.sessionID` in JS and no working directory.
+34. the flag is `continuationActive`.
+35. the plugin keeps its own state (see `stop_blocks_once`).
+36. no session end hook.
+37. OpenCode has no session end hook.
+38. OpenCode has no session end hook.
 <!-- conformance-matrix:end -->
 
 ## Running the end-to-end tests

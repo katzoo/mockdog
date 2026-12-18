@@ -743,7 +743,7 @@ fn opencode_plugin(hooks: &[Hook], sandbox: &Sandbox) -> String {
                     None => "",
                 };
                 let line = format!(
-                    "if ({} === \"\" || event.tool === {}) appendFileSync({file}, JSON.stringify({{ tool: event.tool, input: event.input }}) + \"\\n\")",
+                    "if ({} === \"\" || event.tool === {}) appendFileSync({file}, JSON.stringify({{ tool: event.tool, input: event.input, sessionID: event.sessionID }}) + \"\\n\")",
                     js(name),
                     js(name)
                 );
