@@ -214,25 +214,36 @@ async fn ctrl_c() {
 async fn stdin_closed() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
-        let mut buf = [0u8; 1024];
-        let mut stdin = std::io::stdin().lock();
-        while matches!(std::io::Read::read(&mut stdin, &mut buf), Ok(n) if n > 0) {}
+        // `io::copy` retries reads that a signal interrupts (EINTR), so only EOF or an error ends it.
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         let _ = tx.send(());
     });
     let _ = rx.await;
 }
 
-/// Resolves on SIGTERM. Other platforms have no SIGTERM, so there it never resolves.
-async fn terminated() {
+/// Listens for SIGTERM from the moment `listen` returns. Other platforms have no SIGTERM.
+struct Terminated {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            term.recv().await;
-            return;
+    signal: Option<tokio::signal::unix::Signal>,
+}
+
+impl Terminated {
+    fn listen() -> Self {
+        Self {
+            #[cfg(unix)]
+            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
         }
     }
-    std::future::pending::<()>().await;
+
+    /// Resolves on SIGTERM. If the listener could not start, it never resolves.
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        if let Some(signal) = &mut self.signal {
+            signal.recv().await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
 }
 
 async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> ExitCode {
@@ -252,6 +263,8 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
         }
     };
 
+    // Listen before the command starts. A SIGTERM in between would kill mockdog only.
+    let mut terminated = Terminated::listen();
     let program = &command[0];
     let mut child = match tokio::process::Command::new(program)
         .args(&command[1..])
@@ -269,22 +282,16 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
 
     let status = tokio::select! {
         res = child.wait() => wait_result(program, res),
-        sig = tokio::signal::ctrl_c() => match sig {
-            Ok(()) => {
-                // In a terminal the child gets the same SIGINT. Give it time to clean up.
-                if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_err() {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                }
-                handle.shutdown().await;
-                return ExitCode::from(EXIT_INTERRUPTED);
+        () = ctrl_c() => {
+            // In a terminal the child gets the same SIGINT. Give it time to clean up.
+            if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_err() {
+                // `kill` also waits for the child to exit.
+                let _ = child.kill().await;
             }
-            Err(err) => {
-                eprintln!("warning: ctrl-c listener failed: {err}");
-                wait_result(program, child.wait().await)
-            }
-        },
-        () = terminated() => {
+            handle.shutdown().await;
+            return ExitCode::from(EXIT_INTERRUPTED);
+        }
+        () = terminated.recv() => {
             // Only mockdog got the signal (a CI timeout or `kill`), so stop the command too.
             let _ = child.kill().await;
             handle.shutdown().await;

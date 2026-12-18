@@ -422,7 +422,9 @@ fn run_stops_the_command_on_sigterm() {
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let child_pid = loop {
+        // Wait for the newline: without it, the shell may not have written the whole PID yet.
         if let Ok(text) = fs::read_to_string(&pid_file)
+            && text.ends_with('\n')
             && let Ok(pid) = text.trim().parse::<u32>()
         {
             break pid;
@@ -433,8 +435,6 @@ fn run_stops_the_command_on_sigterm() {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    // mockdog listens for SIGTERM right after it starts the command. Leave it a moment.
-    std::thread::sleep(std::time::Duration::from_millis(50));
 
     let kill = |signal: &str, pid: u32| {
         Command::new("kill")
