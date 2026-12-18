@@ -23,9 +23,10 @@ use tokio::sync::oneshot;
 
 type RespBody = BoxBody<Bytes, io::Error>;
 
-/// Handle to the server that [`start_server`] started.
+/// Handle to the server that [`start_server`] started on the caller's tokio runtime.
 ///
-/// [`shutdown`](Self::shutdown) stops it. When you drop the handle, the server stops new connections too.
+/// [`shutdown`](Self::shutdown) stops it. If you drop the handle, the server also stops new
+/// connections.
 pub struct MockServerHandle {
     addr: SocketAddr,
     engine: Arc<Mutex<ScenarioEngine>>,
@@ -44,9 +45,16 @@ impl MockServerHandle {
         format!("http://{}", self.addr)
     }
 
-    /// Transcript of every request so far. It keeps names, counts and lengths, never request text.
+    /// Transcript of every request so far. It keeps names, counts and lengths, never
+    /// request text.
     pub fn summary(&self) -> TranscriptSummary {
-        self.engine.lock().expect("engine mutex poisoned").summary()
+        lock(&self.engine).summary()
+    }
+
+    /// Every reason why the scenario fails so far. Empty means it passed. See
+    /// [`TranscriptSummary::problems`].
+    pub fn problems(&self) -> Vec<String> {
+        self.summary().problems()
     }
 
     /// Stops new connections and waits until the server task ends.
@@ -58,27 +66,110 @@ impl MockServerHandle {
     }
 }
 
-/// Returns every scenario verification problem found in `summary`.
+/// A server on its own thread with its own tokio runtime, from [`spawn`].
 ///
-/// An empty list means the CLI used every turn, sent no extra request and passed every check.
-/// `GET /__mockdog/verify` and `mockdog run` report the same list.
-pub fn verify_summary(summary: &TranscriptSummary) -> Vec<String> {
-    let mut problems = Vec::new();
-    if summary.main_turns_consumed != summary.total_turns_defined {
-        problems.push(format!(
-            "expected {} main turn(s) to be consumed, got {}",
-            summary.total_turns_defined, summary.main_turns_consumed
-        ));
+/// Use it when the test runs the CLI with a call that blocks, such as `std::process::Command`.
+/// [`stop`](Self::stop) stops the server and waits for its thread. Drop does the same.
+pub struct MockServer {
+    addr: SocketAddr,
+    engine: Arc<Mutex<ScenarioEngine>>,
+    stop_tx: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockServer {
+    /// Address the server listens on, on `127.0.0.1` with a free port.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
     }
-    for rec in &summary.records {
-        for failure in &rec.expectation_failures {
-            problems.push(match &rec.turn_id {
-                Some(id) => format!("turn {id:?} (seq {}): {failure}", rec.seq),
-                None => format!("seq {}: {failure}", rec.seq),
-            });
+
+    /// `http://` URL of the server, for the base URL setting of the CLI.
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Transcript of every request so far. It keeps names, counts and lengths, never
+    /// request text.
+    pub fn summary(&self) -> TranscriptSummary {
+        lock(&self.engine).summary()
+    }
+
+    /// Every reason why the scenario fails so far. Empty means it passed. See
+    /// [`TranscriptSummary::problems`].
+    pub fn problems(&self) -> Vec<String> {
+        self.summary().problems()
+    }
+
+    /// Stops the server and waits for its thread. Drop does the same.
+    pub fn stop(self) {}
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
-    problems
+}
+
+fn lock(engine: &Mutex<ScenarioEngine>) -> std::sync::MutexGuard<'_, ScenarioEngine> {
+    engine.lock().expect("engine mutex poisoned")
+}
+
+/// Serves `scenario` on `127.0.0.1` with a free port, on a new thread with its own tokio
+/// runtime.
+///
+/// The server still answers while the thread that called `spawn` blocks, for example on
+/// `std::process::Command::output`. It works in a plain `#[test]` and in `#[tokio::test]`.
+/// Use [`start_server`] to run the server on your own runtime instead.
+///
+/// # Errors
+///
+/// Returns an error when it cannot create the thread, the runtime or the socket.
+pub fn spawn(scenario: Scenario) -> io::Result<MockServer> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mockdog-server".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    let _ = ready_tx.send(Err(err));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let handle = match start_server("127.0.0.1", 0, scenario).await {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                let (stop_tx, stop_rx) = oneshot::channel::<()>();
+                let ready = (handle.addr, Arc::clone(&handle.engine), stop_tx);
+                if ready_tx.send(Ok(ready)).is_ok() {
+                    // `stop_rx` also ends when someone drops the `MockServer` without `stop`.
+                    let _ = stop_rx.await;
+                }
+                handle.shutdown().await;
+            });
+        })?;
+    let (addr, engine, stop_tx) = ready_rx
+        .recv()
+        .map_err(|_| io::Error::other("mockdog server thread ended before it started"))??;
+    Ok(MockServer {
+        addr,
+        engine,
+        stop_tx: Some(stop_tx),
+        thread: Some(thread),
+    })
 }
 
 /// Binds `host:port` and serves `scenario` on the current tokio runtime.
@@ -148,7 +239,7 @@ async fn route_request(
             json_response(StatusCode::OK, &[], &json!({ "status": "ok" }))
         }
         (&Method::GET, "/__mockdog/transcript") => {
-            let summary = engine.lock().expect("engine mutex").summary();
+            let summary = lock(&engine).summary();
             json_response(
                 StatusCode::OK,
                 &[],
@@ -156,8 +247,8 @@ async fn route_request(
             )
         }
         (&Method::GET, "/__mockdog/verify") => {
-            let summary = engine.lock().expect("engine mutex").summary();
-            let problems = verify_summary(&summary);
+            let summary = lock(&engine).summary();
+            let problems = summary.problems();
             let ok = problems.is_empty();
             let status = if ok {
                 StatusCode::OK
@@ -289,7 +380,7 @@ async fn handle_request_with(
     }
 
     let outcome = {
-        let mut guard = engine.lock().expect("engine mutex");
+        let mut guard = lock(&engine);
         guard.handle_request(protocol, &headers, &body)
     };
 

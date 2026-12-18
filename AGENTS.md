@@ -39,6 +39,7 @@ Before a release tag, bump the CLI versions in `e2e/Dockerfile` to the latest on
 - Codex runs hooks from `config.toml` only after they are trusted. Tests pass `--dangerously-bypass-hook-trust` in a throwaway `CODEX_HOME`. `codex exec` reads stdin when it is not a terminal, so tests close it.
 - Scenario types use `deny_unknown_fields`. A typo in a check name must fail, never switch the check off. After changing scenario fields, regenerate the JSON Schema with `MOCKDOG_WRITE_SCHEMA=1 cargo test -p mockdog-core scenario_schema_is_current`.
 - Turns with `[turns.when]` take the first request that matches (today: `first_user_contains`), wherever it arrives. Turns without it keep their order. This is how subagent requests get their own turns.
+- `mockdog::server::start_server` runs on the caller's tokio runtime. A test that runs the CLI with a blocking call (`std::process::Command`) on that runtime's thread starves the server. The CLI then gets no answer. Use `mockdog::server::spawn` (own thread) or run the CLI with `spawn_blocking`, as `tests/common/mod.rs` does. `parse_scenario` validates. `TranscriptSummary::problems` is the one place that decides what `verify` reports.
 - A request that no unused turn takes is recorded as unexpected and answered with a plain `end_turn` reply, never a `5xx`. A `5xx` makes the CLIs retry.
 - `NormalizedRequest` holds request text. It has no `Serialize` and its `Debug` prints lengths only, both on purpose. The transcript uses `RequestFacts`, an allowlist. A new protocol field never reaches it unless someone adds it there.
 

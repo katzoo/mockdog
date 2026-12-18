@@ -108,6 +108,31 @@ pub struct TranscriptSummary {
     pub records: Vec<RecordedTurn>,
 }
 
+impl TranscriptSummary {
+    /// Every reason why the scenario fails so far.
+    ///
+    /// An empty list means that the CLI used every turn, sent no extra request and passed
+    /// every check. `GET /__mockdog/verify` and `mockdog run` report this list.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.main_turns_consumed != self.total_turns_defined {
+            problems.push(format!(
+                "expected {} main turn(s) to be consumed, got {}",
+                self.total_turns_defined, self.main_turns_consumed
+            ));
+        }
+        for rec in &self.records {
+            for failure in &rec.expectation_failures {
+                problems.push(match &rec.turn_id {
+                    Some(id) => format!("turn {id:?} (seq {}): {failure}", rec.seq),
+                    None => format!("seq {}: {failure}", rec.seq),
+                });
+            }
+        }
+        problems
+    }
+}
+
 /// Result returned by [`ScenarioEngine::handle_request`].
 #[derive(Debug)]
 #[non_exhaustive]
@@ -530,6 +555,56 @@ text = "Recovered."
             _ => panic!("expected 200 JSON reply"),
         }
         assert_eq!(engine.summary().main_turns_consumed, 1);
+    }
+
+    /// `problems()` is what `verify` reports: unused turns, failed checks and extra requests.
+    #[test]
+    fn problems_list_unused_turns_failed_checks_and_extra_requests() {
+        let raw = r#"
+spec_version = 1
+[[turns]]
+id = "greet"
+[turns.expect]
+user_prompt_contains = "hello"
+[turns.reply]
+text = "Hi."
+
+[[turns]]
+id = "bye"
+[turns.reply]
+text = "Bye."
+"#;
+        let mut engine = ScenarioEngine::new(parse_scenario(raw, ScenarioFormat::Toml).unwrap());
+        assert_eq!(
+            engine.summary().problems(),
+            ["expected 2 main turn(s) to be consumed, got 0"]
+        );
+
+        let headers = BTreeMap::new();
+        let req = json!({
+            "model": "claude-sonnet-4-6",
+            "stream": false,
+            "messages": [{ "role": "user", "content": "wrong" }]
+        });
+        for _ in 0..3 {
+            engine.handle_request(Protocol::AnthropicMessages, &headers, &req);
+        }
+        assert_eq!(
+            engine.summary().problems(),
+            [
+                "turn \"greet\" (seq 1): expected user prompt to contain 'hello', got 5 chars",
+                "seq 3: unexpected request: no unused turn takes it (2 of 2 scripted turn(s) used)",
+            ]
+        );
+    }
+
+    #[test]
+    fn problems_are_empty_when_the_scenario_passes() {
+        let raw = "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntext = \"ok\"\n";
+        let mut engine = ScenarioEngine::new(parse_scenario(raw, ScenarioFormat::Toml).unwrap());
+        let req = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
+        engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(), &req);
+        assert!(engine.summary().problems().is_empty());
     }
 
     #[test]

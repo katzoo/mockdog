@@ -176,7 +176,29 @@ Rust tests can start the server in the test process instead of running the binar
 mockdog = { version = "0.1", default-features = false }
 ```
 
-`mockdog::server::start_server` returns a handle. Set the CLI's base URL to `handle.base_url()`. After the CLI exits, `verify_summary(&handle.summary())` returns the same problems as `GET /__mockdog/verify`. `parse_scenario` is in `mockdog::mockdog_core`, so one dependency is enough. The crate docs have a full example.
+```rust
+use mockdog::mockdog_core::{ScenarioFormat, parse_scenario};
+use std::process::Command;
+
+#[test]
+fn hook_blocks_rm() {
+    // parse_scenario also validates the scenario.
+    let scenario = parse_scenario(include_str!("block-rm.toml"), ScenarioFormat::Toml).unwrap();
+    let server = mockdog::server::spawn(scenario).unwrap();
+
+    Command::new("claude")
+        .args(["-p", "clean the build dir"])
+        .env("ANTHROPIC_BASE_URL", server.base_url())
+        .env("ANTHROPIC_API_KEY", "sk-ant-mock")
+        .status()
+        .unwrap();
+
+    // The same list as GET /__mockdog/verify. Empty means the scenario passed.
+    assert_eq!(server.problems(), Vec::<String>::new());
+}
+```
+
+`spawn` runs the server on its own thread, so a blocking `Command` is fine, also in `#[tokio::test]`. To run the server on your own tokio runtime, use `mockdog::server::start_server`. Then run the CLI with `tokio::process` or `spawn_blocking`: a blocking call on the runtime's thread stops the server from answering.
 
 ## Scenario
 

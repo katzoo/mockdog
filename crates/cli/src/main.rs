@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
-use mockdog::server::{start_server, verify_summary};
-use mockdog_core::{ScenarioFormat, parse_scenario, validate_scenario};
+use mockdog::server::start_server;
+use mockdog_core::{ParseScenarioError, ScenarioFormat, parse_scenario};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -240,7 +240,7 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
         return ExitCode::FAILURE;
     };
 
-    let problems = verify_summary(&summary);
+    let problems = summary.problems();
     if !problems.is_empty() {
         eprintln!("mockdog: scenario verification failed:");
         for problem in problems {
@@ -293,15 +293,16 @@ fn load_and_validate(path: &Path) -> Result<mockdog_core::Scenario, String> {
     let raw = fs::read_to_string(path)
         .map_err(|err| format!("error: failed to read {}: {err}", path.display()))?;
     let format = detect_format(path);
-    let scenario = parse_scenario(&raw, format).map_err(|err| format!("error: {err}"))?;
-    if let Err(errs) = validate_scenario(&scenario) {
-        let mut msg = format!("validation failed for {}:", path.display());
-        for err in errs {
-            msg.push_str(&format!("\n  - {err}"));
+    parse_scenario(&raw, format).map_err(|err| match err {
+        ParseScenarioError::Invalid(errs) => {
+            let mut msg = format!("validation failed for {}:", path.display());
+            for err in errs {
+                msg.push_str(&format!("\n  - {err}"));
+            }
+            msg
         }
-        return Err(msg);
-    }
-    Ok(scenario)
+        other => format!("error: {other}"),
+    })
 }
 
 fn detect_format(path: &Path) -> ScenarioFormat {

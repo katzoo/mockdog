@@ -176,7 +176,7 @@ pub struct ChaosConfig {
     pub drop_after_chunks: Option<usize>,
 }
 
-/// Error returned when a scenario file cannot be parsed as TOML or JSON.
+/// Error returned by [`parse_scenario`].
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParseScenarioError {
@@ -186,6 +186,17 @@ pub enum ParseScenarioError {
     /// Invalid JSON syntax or unknown field.
     #[error("failed to parse JSON scenario: {0}")]
     Json(String),
+    /// The scenario parsed, but [`validate_scenario`] found these errors.
+    #[error("invalid scenario: {}", list_errors(.0))]
+    Invalid(Vec<ValidationError>),
+}
+
+fn list_errors(errors: &[ValidationError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Static validation error found by [`validate_scenario`].
@@ -221,19 +232,29 @@ pub enum ValidationError {
     InvalidChaosStatus(String, u16),
 }
 
-/// Parses a scenario string in TOML or JSON format.
+/// Parses a scenario in TOML or JSON and checks it with [`validate_scenario`].
+///
+/// # Errors
+///
+/// Returns [`ParseScenarioError::Toml`] or [`ParseScenarioError::Json`] for bad syntax or an
+/// unknown field. Returns [`ParseScenarioError::Invalid`] with every validation error.
 pub fn parse_scenario(input: &str, format: ScenarioFormat) -> Result<Scenario, ParseScenarioError> {
-    match format {
+    let scenario: Scenario = match format {
         ScenarioFormat::Toml => {
-            toml::from_str(input).map_err(|e| ParseScenarioError::Toml(e.to_string()))
+            toml::from_str(input).map_err(|e| ParseScenarioError::Toml(e.to_string()))?
         }
         ScenarioFormat::Json => {
-            serde_json::from_str(input).map_err(|e| ParseScenarioError::Json(e.to_string()))
+            serde_json::from_str(input).map_err(|e| ParseScenarioError::Json(e.to_string()))?
         }
-    }
+    };
+    validate_scenario(&scenario).map_err(ParseScenarioError::Invalid)?;
+    Ok(scenario)
 }
 
-/// Checks a parsed [`Scenario`] for structural and semantic errors.
+/// Checks a [`Scenario`] for structural and semantic errors.
+///
+/// [`parse_scenario`] already calls it. Call it yourself for a scenario that you build
+/// another way, for example with serde.
 pub fn validate_scenario(scenario: &Scenario) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
 
@@ -394,9 +415,39 @@ text = "Done."
     #[test]
     fn when_without_a_condition_is_invalid() {
         let raw = "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.when]\n[turns.reply]\ntext = \"ok\"\n";
-        let scenario = parse_scenario(raw, ScenarioFormat::Toml).unwrap();
-        let errs = validate_scenario(&scenario).unwrap_err();
-        assert!(errs.contains(&ValidationError::EmptyWhen("t1".into())));
+        assert_eq!(
+            parse_scenario(raw, ScenarioFormat::Toml),
+            Err(ParseScenarioError::Invalid(vec![
+                ValidationError::EmptyWhen("t1".into())
+            ]))
+        );
+    }
+
+    /// A library user who calls only `parse_scenario` must not get an invalid scenario.
+    #[test]
+    fn parse_scenario_returns_every_validation_error() {
+        let raw = "spec_version = 2\n[[turns]]\nid = \"dup\"\n[turns.reply]\ntext = \"a\"\n[[turns]]\nid = \"dup\"\n[turns.reply]\ntext = \"b\"\n";
+        for (format, input) in [
+            (ScenarioFormat::Toml, raw.to_string()),
+            (
+                ScenarioFormat::Json,
+                r#"{"spec_version":2,"turns":[{"id":"dup","reply":{"text":"a"}},{"id":"dup","reply":{"text":"b"}}]}"#.to_string(),
+            ),
+        ] {
+            let err = parse_scenario(&input, format).expect_err("invalid scenario must fail");
+            assert_eq!(
+                err,
+                ParseScenarioError::Invalid(vec![
+                    ValidationError::UnsupportedSpecVersion(2),
+                    ValidationError::DuplicateTurnId("dup".into()),
+                ]),
+                "{format:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "invalid scenario: unsupported spec_version 2 (expected 1); duplicate turn id 'dup'"
+            );
+        }
     }
 
     #[test]

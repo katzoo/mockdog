@@ -9,7 +9,7 @@
 //!
 //! ```
 //! use mockdog_core::{
-//!     Protocol, ScenarioEngine, ScenarioFormat, WireResponse, parse_scenario, validate_scenario,
+//!     Protocol, ScenarioEngine, ScenarioFormat, WireResponse, parse_scenario,
 //! };
 //! use serde_json::json;
 //! use std::collections::BTreeMap;
@@ -26,8 +26,8 @@
 //! text = "Hi from mockdog."
 //! "#;
 //!
+//! // `parse_scenario` also validates the scenario.
 //! let scenario = parse_scenario(toml, ScenarioFormat::Toml)?;
-//! validate_scenario(&scenario).expect("scenario is valid");
 //!
 //! let mut engine = ScenarioEngine::new(scenario);
 //! let request = json!({
@@ -40,6 +40,7 @@
 //! assert!(outcome.expectation_failures.is_empty());
 //! assert!(matches!(outcome.wire, WireResponse::Json { status: 200, .. }));
 //! assert_eq!(engine.summary().main_turns_consumed, 1);
+//! assert!(engine.summary().problems().is_empty());
 //! # Ok::<(), mockdog_core::ParseScenarioError>(())
 //! ```
 

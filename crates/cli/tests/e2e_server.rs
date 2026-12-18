@@ -1,6 +1,9 @@
-use mockdog::server::start_server;
+use mockdog::server::{spawn, start_server};
 use mockdog_core::{ScenarioFormat, TranscriptSummary, parse_scenario};
 use serde_json::json;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 
 #[tokio::test]
 async fn anthropic_sse_tool_use_and_transcript_without_request_text() {
@@ -459,4 +462,62 @@ text = "This response gets cut off mid-stream."
     );
 
     handle.shutdown().await;
+}
+
+const ONE_TURN: &str = "spec_version = 1\n[[turns]]\nid = \"t1\"\n[turns.reply]\ntext = \"ok\"\n";
+
+/// Sends one HTTP/1.1 request on a plain `std` socket and returns the raw response. After
+/// 5 s it gives up, so a server that does not answer fails the test. The test never waits
+/// forever.
+fn blocking_request(addr: SocketAddr, method: &str, path: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect to mockdog");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("send request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("mockdog must answer within 5 s");
+    response
+}
+
+/// The natural way to test a CLI: `std::process::Command`, which blocks, inside
+/// `#[tokio::test]`. `start_server` on the test's runtime never answers then. `spawn` must.
+#[tokio::test]
+async fn spawned_server_answers_while_a_tokio_test_blocks() {
+    let server = spawn(parse_scenario(ONE_TURN, ScenarioFormat::Toml).unwrap()).unwrap();
+    let response = blocking_request(
+        server.addr(),
+        "POST",
+        "/v1/messages",
+        r#"{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(server.problems(), Vec::<String>::new());
+    server.stop();
+}
+
+#[test]
+fn spawned_server_works_without_a_runtime_and_stops_on_drop() {
+    let server = spawn(parse_scenario(ONE_TURN, ScenarioFormat::Toml).unwrap()).unwrap();
+    let addr = server.addr();
+    assert_eq!(server.base_url(), format!("http://{addr}"));
+    assert_eq!(
+        server.problems(),
+        ["expected 1 main turn(s) to be consumed, got 0"]
+    );
+    let health = blocking_request(addr, "GET", "/__mockdog/health", "");
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+
+    drop(server);
+    assert!(
+        TcpStream::connect(addr).is_err(),
+        "mockdog still listens on {addr} after drop"
+    );
 }
