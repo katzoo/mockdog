@@ -53,7 +53,7 @@ impl Sandbox {
         path.to_string_lossy().into_owned()
     }
 
-    /// Base command with a cleared environment: only `PATH` / locale / `TERM` are kept, and
+    /// Base command with a cleared environment. It keeps only `PATH`, the locale and `TERM`.
     /// `HOME`, XDG dirs and git config point into the sandbox.
     ///
     /// Panics unless the test runs in the E2E image without network (see
@@ -163,7 +163,7 @@ impl Run {
         String::from_utf8_lossy(&self.output.stderr).into_owned()
     }
 
-    /// Asserts a clean exit, every scripted turn used, no unexpected request, and every
+    /// Asserts a clean exit, every scripted turn used, no unexpected request and every
     /// `expect` passed.
     pub fn assert_scenario_passed(&self) {
         let summary = &self.summary;
@@ -211,7 +211,7 @@ pub async fn run_against_mockdog(scenario_toml: &str, build: impl FnOnce(&str) -
 /// Writes a hook script into the repo and returns the command that runs it.
 ///
 /// The command calls `sh <path>` instead of relying on the `+x` bit: `/dev/shm` is often
-/// mounted `noexec`, and a hook that cannot start fails silently in the harness.
+/// mounted `noexec`. A hook that cannot start fails silently in the harness.
 pub fn write_hook_script(sandbox: &Sandbox, rel: &str, body: &str) -> String {
     let path = sandbox.write_repo_file(rel, &format!("{body}\n"));
     format!("sh '{path}'")

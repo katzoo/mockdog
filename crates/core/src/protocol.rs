@@ -21,7 +21,7 @@ pub enum Protocol {
 }
 
 /// The last tool result in a request. Holds request text, so it has no `Serialize` and its
-/// `Debug` prints lengths only. The engine uses it to match turns, and it never reaches a
+/// `Debug` prints lengths only. The engine uses it to match turns. It never reaches a
 /// transcript or a log.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedToolResult {
@@ -34,7 +34,7 @@ pub(crate) struct NormalizedToolResult {
 ///
 /// Holds request text, which can include the harness's own prompt anywhere (system fields,
 /// injected user messages, wrapped tool results). It has no `Serialize` on purpose: the
-/// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths, and
+/// transcript keeps only [`crate::RequestFacts`], built from names, counts and lengths.
 /// `Debug` prints lengths instead of text.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedRequest {
@@ -536,7 +536,7 @@ fn extract_openai_chat_signals(body: &Value) -> (Option<String>, Option<Normaliz
 }
 
 /// A `model` content with at least one part the model wrote. Antigravity CLI sends tool
-/// results as `functionResponse` parts in a `model` content, and those are tool input.
+/// results as `functionResponse` parts in a `model` content. Those parts are tool input.
 fn is_gemini_model_output(content: &Value) -> bool {
     content.get("role").and_then(Value::as_str) == Some("model")
         && content

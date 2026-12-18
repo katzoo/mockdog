@@ -115,7 +115,7 @@ const SHELL_ROUND_TRIP: Case = Case {
 };
 
 /// A hook that blocks `rm -rf build` with `reason`. `marker` is a part of `reason` that the
-/// model must see when the command is blocked, and must not see when it runs.
+/// model must see when the hook blocks the command and must not see when it runs.
 fn block_rm(
     h: Harness,
     json: bool,
@@ -720,7 +720,7 @@ const SESSION_PAYLOAD: Case = Case {
         );
         match h {
             Harness::Antigravity => differs(
-                "`conversationId`, and `workspacePaths` (a list) instead of `cwd`.",
+                "`conversationId` instead of `session_id`, `workspacePaths` (a list) instead of `cwd`.",
                 run,
             ),
             Harness::OpenCode(_) => differs(

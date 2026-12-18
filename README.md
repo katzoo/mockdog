@@ -1,6 +1,6 @@
 # mockdog
 
-**A scripted mock LLM server (HTTP/SSE) for testing AI coding CLIs, their hooks, MCP servers and skills.**
+**Scripted mock LLM server (HTTP/SSE). Run AI coding CLIs in tests without a real model.**
 
 Testing a hook against a real coding agent with a live model is slow, costs money and gives a different answer every run. `mockdog` takes the model's place. You write the model's turns in a scenario file (text, tool calls), point the real CLI at `mockdog` and the CLI runs its normal loop: it executes the tools, fires your hooks and sends the results back. A full session takes well under a second, costs nothing and gives the same result every time.
 
@@ -265,7 +265,7 @@ text = "Understood, the hook blocked the edit."
 
 More examples are in `examples/`. The JSON Schema for `spec_version = 1` is in `crates/core/schema/scenario.v1.schema.json` (and bundled in the npm package).
 
-An unknown field is an error. A typo such as `new_input_contian` fails `mockdog validate` instead of turning the check off without a word.
+An unknown field is an error. A typo such as `new_input_contian` fails `mockdog validate` instead of silently turning the check off.
 
 ### Subagents
 
@@ -455,7 +455,7 @@ The same hook, described once, runs in every CLI that supports it (`crates/cli/t
 29. the bridge maps no subagent events.
 30. camelCase fields: `hookEventName`, `toolCall.name`, `toolCall.args`.
 31. plugins get a JS event (`event.tool`, `event.input`), not JSON on stdin.
-32. `conversationId`, and `workspacePaths` (a list) instead of `cwd`.
+32. `conversationId` instead of `session_id`, `workspacePaths` (a list) instead of `cwd`.
 33. plugins get `event.sessionID` in JS and no working directory.
 34. the flag is `continuationActive`.
 35. the plugin keeps its own state (see `stop_blocks_once`).
@@ -504,10 +504,10 @@ I wrote these rules after reading the license and terms of each CLI. They keep `
 crates/
 ├── core/     # mockdog-core: scenario engine, protocol codecs (no I/O, builds for wasm32)
 └── cli/      # mockdog: CLI and HTTP/SSE server (hyper + tokio)
-npm/mockdog/  # npx launcher that runs the binary from the @mockdog/* platform package
+npm/mockdog/  # npx launcher and TS/JS API (startMockdog), both run the binary from @mockdog/*
 ```
 
-## Roadmap (`0.1.0`)
+## Roadmap
 
 - `--record` / `--replay` proxy that saves only the model's replies (text and tool calls) as tapes (`.tape.jsonl`), never the CLI's request text. It will accept API keys only and refuse OAuth or subscription tokens.
 - Browser timeline viewer built from `mockdog-core` compiled to WebAssembly

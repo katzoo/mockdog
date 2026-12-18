@@ -191,8 +191,9 @@ impl ScenarioEngine {
         let normalized = normalize_request(protocol, raw_body);
         let request = RequestFacts::new(&normalized, raw_headers);
 
-        // Side-Request Router: background calls without tools (e.g. session title / classifier)
-        // never consume a scripted main-loop turn when the scenario defines tools or side reply.
+        // Side requests: a background call without tools (for example a session title or a
+        // classifier) gets the side reply and takes no main turn. This needs a side reply and
+        // at least one turn with tool calls in the scenario.
         if !normalized.has_tools
             && let Some(side_text) = &self.scenario.side_requests.reply_when_no_tools
             && self.scenario_expects_tools()
@@ -480,7 +481,7 @@ text = "Blocked as expected."
         let mut engine = ScenarioEngine::new(scenario);
         let headers = BTreeMap::new();
 
-        // Background request without tools (e.g. session title)
+        // Background request without tools (for example a session title)
         let bg = json!({
             "model": "claude-haiku-4-5",
             "stream": false,

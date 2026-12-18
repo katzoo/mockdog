@@ -1,4 +1,4 @@
-//! Table-driven hook conformance suite.
+//! Hook conformance suite: a table of cases, each run in every harness.
 //!
 //! A case describes a hook once (`Hook`) and what the model must see. Each harness adapter
 //! turns the hook into that harness's own config: Claude Code `settings.json`, Codex
@@ -136,8 +136,8 @@ impl Harness {
         }
     }
 
-    /// Tool that hands a task to a subagent in the foreground, and its TOML input, when the
-    /// suite covers it for this harness.
+    /// Tool that hands a task to a subagent in the foreground, with its TOML input. `None`
+    /// when the suite does not cover it for this harness.
     pub fn delegate(self, prompt: &str) -> Option<(&'static str, String)> {
         match self {
             // `run_in_background = false`: by default the subagent runs in the background and

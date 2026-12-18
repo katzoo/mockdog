@@ -16,7 +16,7 @@ async fn anthropic_sse_tool_use_and_transcript_without_request_text() {
     let client = reqwest::Client::new();
     let base = handle.base_url();
 
-    // 1. Helper endpoint count_tokens works out of the box
+    // 1. Helper endpoint count_tokens works without a scripted turn
     let count_resp: serde_json::Value = client
         .post(format!("{base}/v1/messages/count_tokens"))
         .json(&json!({ "model": "claude-sonnet-4-6", "messages": [] }))
@@ -109,7 +109,7 @@ async fn anthropic_sse_tool_use_and_transcript_without_request_text() {
     assert_eq!(streamed_text, "Understood, the hook blocked the edit.");
     assert!(turn2_sse.contains("\"stop_reason\":\"end_turn\""));
 
-    // 5. Inspect the transcript endpoint
+    // 5. Check the transcript endpoint
     let transcript: TranscriptSummary = client
         .get(format!("{base}/__mockdog/transcript"))
         .send()

@@ -1,5 +1,5 @@
-# Gemini CLI: the model asks for a shell command, a BeforeTool hook blocks it,
-# and the next request must carry the hook's reason in the tool result.
+# Gemini CLI: the model asks for a shell command and a BeforeTool hook blocks it.
+# The next request must carry the hook's reason in the tool result.
 spec_version = 1
 name = "gemini-shell-blocked-by-hook"
 
