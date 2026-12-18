@@ -1,8 +1,9 @@
 // Type-checked in CI with `tsc -p npm/mockdog/test`. It shows the API as a TypeScript user
-// sees it. It does not run.
+// sees it. It does not run. It imports "mockdog" by name, so tsc also checks `exports` in
+// package.json.
 
 import { execFileSync } from "node:child_process";
-import { startMockdog, type MockdogServer, type Scenario, type TranscriptSummary } from "../lib/index.mjs";
+import { startMockdog, type MockdogServer, type Scenario, type TranscriptSummary } from "mockdog";
 
 const scenario: Scenario = {
   spec_version: 1,

@@ -3,15 +3,15 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { promisify } from "node:util";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-process.env.MOCKDOG_BINARY ??= `${repo}target/debug/mockdog`;
+// Make the path absolute: some tests change the current directory.
+process.env.MOCKDOG_BINARY = resolve(process.env.MOCKDOG_BINARY ?? `${repo}target/debug/mockdog`);
 assert.ok(
   existsSync(process.env.MOCKDOG_BINARY),
   `no mockdog binary at ${process.env.MOCKDOG_BINARY}: run cargo build -p mockdog`
@@ -149,6 +149,9 @@ test("no temp files stay behind, even without stop()", async () => {
     assert.deepEqual(readdirSync(dir), [], "the scenario file must be gone once mockdog runs");
     await assert.rejects(startMockdog({ ...ONE_TURN, name: 1n }), /BigInt/);
     await assert.rejects(startMockdog({ spec_version: 99, turns: [] }), /spec_version 99/);
+    await assert.rejects(startMockdog(undefined), /scenario must be an object or a file path/);
+    // `spawn` throws at once for a path with a NUL byte. The temp file must go anyway.
+    await assert.rejects(startMockdog(ONE_TURN, { binary: "mock\0dog" }), /null bytes/);
     assert.deepEqual(readdirSync(dir), []);
     await server.stop();
   } finally {
@@ -174,4 +177,44 @@ test("many servers release every file descriptor", { skip: process.platform !== 
   await Promise.all(servers.map((server) => server.stop()));
   // Fewer is fine: a keep-alive socket from an earlier test may close in the meantime.
   assert.ok(fds() <= before, `${fds()} file descriptors open, ${before} before`);
+});
+
+/** Runs `fn` with `dir` as the current directory. */
+async function inDir(dir, fn) {
+  const saved = process.cwd();
+  process.chdir(dir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(saved);
+  }
+}
+
+test("a scenario path that starts with a dash is not read as an option", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mockdog-test-dash-"));
+  try {
+    copyFileSync(`${repo}examples/anthropic-edit-block.toml`, join(dir, "-scenario.toml"));
+    const server = await inDir(dir, () => startMockdog("-scenario.toml"));
+    assert.equal((await server.problems()).length, 1);
+    await server.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a binary killed by a signal at start names the signal", { skip: process.platform === "win32" }, async () => {
+  // `sh serve ...` runs the file `serve` from the current directory. It needs no exec bit,
+  // so this works on a temp dir mounted noexec.
+  const dir = mkdtempSync(join(tmpdir(), "mockdog-test-signal-"));
+  try {
+    writeFileSync(join(dir, "serve"), "kill -KILL $$\n");
+    await inDir(dir, () =>
+      assert.rejects(startMockdog(ONE_TURN, { binary: "/bin/sh" }), (err) => {
+        assert.equal(err.message, "mockdog exited with signal SIGKILL");
+        return true;
+      })
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
