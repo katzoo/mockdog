@@ -10,7 +10,7 @@ Transcripts keep only `RequestFacts` (model, stream flag, tool names, header nam
 
 ```rust
 use mockdog_core::{
-    Protocol, ScenarioEngine, ScenarioFormat, WireResponse, parse_scenario, validate_scenario,
+    Protocol, ScenarioEngine, ScenarioFormat, WireResponse, parse_scenario,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -27,8 +27,8 @@ user_prompt_contains = "hello"
 text = "Hi from mockdog."
 "#;
 
+// `parse_scenario` also validates the scenario.
 let scenario = parse_scenario(toml, ScenarioFormat::Toml)?;
-validate_scenario(&scenario).expect("scenario is valid");
 
 let mut engine = ScenarioEngine::new(scenario);
 let request = json!({
@@ -41,11 +41,12 @@ let outcome = engine.handle_request(Protocol::AnthropicMessages, &BTreeMap::new(
 assert!(outcome.expectation_failures.is_empty());
 assert!(matches!(outcome.wire, WireResponse::Json { status: 200, .. }));
 assert_eq!(engine.summary().main_turns_consumed, 1);
+assert!(engine.summary().problems().is_empty());
 ```
 
-## Scenario schema
+## JSON Schemas
 
-The generated JSON Schema for `spec_version = 1` lives at `schema/scenario.v1.schema.json`.
+The generated JSON Schemas live in `schema/`: `scenario.v1.schema.json` for scenarios with `spec_version = 1` and `transcript.schema.json` for the transcript that `/__mockdog/transcript` returns.
 
 ## License
 
