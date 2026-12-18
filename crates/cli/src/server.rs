@@ -196,7 +196,12 @@ pub async fn start_server(
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
-                    let Ok((stream, _peer)) = accepted else { continue };
+                    let Ok((stream, _peer)) = accepted else {
+                        // An accept error such as EMFILE (no file descriptors left) comes back
+                        // at once. Without a pause the loop takes a whole CPU core.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    };
                     let _ = stream.set_nodelay(true);
                     let io = TokioIo::new(stream);
                     let engine_for_conn = Arc::clone(&engine_clone);

@@ -11,6 +11,8 @@ use std::time::Duration;
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 /// Exit code after Ctrl-C: 128 + SIGINT, like a shell.
 const EXIT_INTERRUPTED: u8 = 130;
+/// Exit code after SIGTERM: 128 + SIGTERM, like a shell.
+const EXIT_TERMINATED: u8 = 143;
 
 const STARTER_SCENARIO_TOML: &str = r#"spec_version = 1
 name = "starter-edit-flow"
@@ -70,6 +72,10 @@ enum Commands {
         /// Print only the bound port number to stdout (useful for scripts/CI)
         #[arg(long)]
         print_port: bool,
+        /// Exit when stdin closes. A wrapper keeps stdin open, so mockdog stops when the
+        /// process that started it dies, even from SIGKILL
+        #[arg(long)]
+        exit_on_stdin_close: bool,
     },
     /// Start mockdog for a scenario, run a command with MOCKDOG_URL and MOCKDOG_PORT, then verify
     Run {
@@ -94,7 +100,14 @@ fn main() -> ExitCode {
             host,
             port,
             print_port,
-        } => run_async(cmd_serve(&path, &host, port, print_port)),
+            exit_on_stdin_close,
+        } => run_async(cmd_serve(
+            &path,
+            &host,
+            port,
+            print_port,
+            exit_on_stdin_close,
+        )),
         Commands::Run {
             path,
             host,
@@ -148,7 +161,13 @@ fn cmd_validate(path: &Path) -> ExitCode {
     }
 }
 
-async fn cmd_serve(path: &Path, host: &str, port: u16, print_port: bool) -> ExitCode {
+async fn cmd_serve(
+    path: &Path,
+    host: &str,
+    port: u16,
+    print_port: bool,
+    exit_on_stdin_close: bool,
+) -> ExitCode {
     let scenario = match load_and_validate(path) {
         Ok(s) => s,
         Err(msg) => {
@@ -175,11 +194,45 @@ async fn cmd_serve(path: &Path, host: &str, port: u16, print_port: bool) -> Exit
         );
     }
 
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        eprintln!("warning: ctrl-c listener failed: {err}");
+    tokio::select! {
+        () = ctrl_c() => {}
+        () = stdin_closed(), if exit_on_stdin_close => {}
     }
     handle.shutdown().await;
     ExitCode::SUCCESS
+}
+
+/// Resolves on Ctrl-C. If the listener cannot start, it never resolves.
+async fn ctrl_c() {
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        eprintln!("warning: ctrl-c listener failed: {err}");
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Resolves when stdin reaches its end or fails. A thread reads it, so the runtime stays free.
+async fn stdin_closed() {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        let mut stdin = std::io::stdin().lock();
+        while matches!(std::io::Read::read(&mut stdin, &mut buf), Ok(n) if n > 0) {}
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+/// Resolves on SIGTERM. Other platforms have no SIGTERM, so there it never resolves.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            term.recv().await;
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> ExitCode {
@@ -230,6 +283,12 @@ async fn cmd_run(path: &Path, host: &str, port: u16, command: &[String]) -> Exit
                 eprintln!("warning: ctrl-c listener failed: {err}");
                 wait_result(program, child.wait().await)
             }
+        },
+        () = terminated() => {
+            // Only mockdog got the signal (a CI timeout or `kill`), so stop the command too.
+            let _ = child.kill().await;
+            handle.shutdown().await;
+            return ExitCode::from(EXIT_TERMINATED);
         }
     };
 

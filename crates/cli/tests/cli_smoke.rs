@@ -353,3 +353,161 @@ fn run_lets_child_clean_up_after_ctrl_c() {
     assert_eq!(status.code(), Some(130));
     assert!(cleaned.exists(), "child had no time to run its INT trap");
 }
+
+/// Waits up to 5 s for `child` to exit and returns its status.
+fn wait_with_timeout(child: &mut Child) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    None
+}
+
+/// The npm API keeps stdin open. When the Node process dies, even from SIGKILL, the OS closes
+/// the pipe. Then mockdog must stop. It must not run forever.
+#[test]
+fn serve_exits_when_stdin_closes() {
+    let dir = TempDir::new("serve-stdin");
+    let scenario = dir.path().join("one-turn.toml");
+    fs::write(&scenario, ONE_TURN).unwrap();
+
+    let mut child = KillOnDrop(
+        mockdog()
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--print-port",
+                "--exit-on-stdin-close",
+            ])
+            .arg(&scenario)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mockdog serve"),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().expect("stdout pipe"))
+        .read_line(&mut line)
+        .expect("read port");
+    assert!(line.trim().parse::<u16>().is_ok(), "port line: {line:?}");
+
+    drop(child.0.stdin.take());
+    let status = wait_with_timeout(&mut child.0).expect("mockdog still runs after stdin closed");
+    assert!(status.success(), "status: {status}");
+}
+
+/// A CI timeout or `kill` sends SIGTERM to mockdog only. The command it runs must not outlive it.
+#[cfg(unix)]
+#[test]
+fn run_stops_the_command_on_sigterm() {
+    let dir = TempDir::new("run-sigterm");
+    let scenario = dir.path().join("one-turn.toml");
+    fs::write(&scenario, ONE_TURN).unwrap();
+    let pid_file = dir.path().join("child.pid");
+
+    let script = format!("echo $$ > \"{}\"; exec sleep 30", pid_file.display());
+    let mut run = KillOnDrop(
+        mockdog()
+            .arg("run")
+            .arg(&scenario)
+            .args(["--", "sh", "-c", &script])
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mockdog run"),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let child_pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "command never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    // mockdog listens for SIGTERM right after it starts the command. Leave it a moment.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let kill = |signal: &str, pid: u32| {
+        Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    assert!(kill("-TERM", run.0.id()));
+    let status = wait_with_timeout(&mut run.0).expect("mockdog run did not exit after SIGTERM");
+    let child_alive = kill("-0", child_pid);
+    if child_alive {
+        kill("-KILL", child_pid);
+    }
+    assert_eq!(status.code(), Some(128 + 15), "status: {status}");
+    assert!(!child_alive, "the command outlived mockdog run");
+}
+
+/// When the process runs out of file descriptors, accept fails at once. The server must wait
+/// between tries. It must not take a whole CPU core.
+#[cfg(target_os = "linux")]
+#[test]
+fn accept_errors_do_not_spin() {
+    let dir = TempDir::new("emfile");
+    let scenario = dir.path().join("one-turn.toml");
+    fs::write(&scenario, ONE_TURN).unwrap();
+
+    let serve = format!(
+        "ulimit -n 20; exec \"{}\" serve \"{}\" --port 0 --print-port",
+        env!("CARGO_BIN_EXE_mockdog"),
+        scenario.display()
+    );
+    let mut child = KillOnDrop(
+        Command::new("sh")
+            .args(["-c", &serve])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mockdog serve"),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().expect("stdout pipe"))
+        .read_line(&mut line)
+        .expect("read port");
+    let port: u16 = line.trim().parse().expect("port");
+
+    // More connections than the limit leaves free descriptors for.
+    let clients: Vec<_> = (0..40)
+        .filter_map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).ok())
+        .collect();
+    assert!(clients.len() > 20, "only {} connections", clients.len());
+
+    let cpu_ticks = || {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", child.0.id())).expect("stat");
+        let fields: Vec<u64> = stat
+            .rsplit_once(')')
+            .expect("comm field")
+            .1
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|f| f.parse().expect("tick count"))
+            .collect();
+        fields[0] + fields[1]
+    };
+    let before = cpu_ticks();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let used = cpu_ticks() - before;
+    // Ticks are 1/100 s on Linux. A loop that spins takes about 50 in half a second.
+    assert!(
+        used < 15,
+        "mockdog used {used} CPU ticks in 0.5 s while out of descriptors"
+    );
+    drop(clients);
+}
